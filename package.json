@@ -37,7 +37,7 @@
     "@astrojs/sitemap": "^3.7.4",
     "@lucide/astro": "^1.48.0",
     "@tailwindcss/vite": "^4.3.3",
-    "astro": "^7.3.5",
+    "astro": "~7.3.5",
     "lucide-react": "^1.48.0",
     "react": "^19.3.0",
     "react-dom": "^19.3.0",

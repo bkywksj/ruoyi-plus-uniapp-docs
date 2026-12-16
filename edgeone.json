@@ -1,0 +1,4 @@
+{
+  "installCommand": "npx -y pnpm@10.17.1 install --frozen-lockfile",
+  "nodeVersion": "22.21.1"
+}
