@@ -86,8 +86,11 @@
     "frontend/components/overview.html": {
       "reason": "ATableColumnSettings 示例改正为 v-model:columns + cache-key、去掉不存在的固定列、注明缓存在 sessionCache（workflow 8241b31）；目录树与分类表补 ADeptTree、ATreeFilter"
     },
+    "index.html": {
+      "reason": "产品矩阵补 AgileCast、StoryLoom、AI 标书工作站三张卡（2026-12-24）"
+    },
     "products.html": {
-      "reason": "Officia 卡片「八大能力」改为十大（补 1.1.6 新增的 Ofd 与在线编辑 Editor），与 officia.ruoyi.plus 一致"
+      "reason": "Officia 卡片「八大能力」改为十大（补 1.1.6 新增的 Ofd 与在线编辑 Editor），与 officia.ruoyi.plus 一致；补 AgileCast、StoryLoom、AI 标书工作站（2026-12-24）"
     },
     "backend/architecture/overview.html": {
       "reason": "删除「微服务部署」（Gateway + Nacos 配置示例）：项目暂无微服务规划",

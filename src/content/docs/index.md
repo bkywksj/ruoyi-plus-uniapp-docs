@@ -311,11 +311,32 @@ highlights:
   <p style="margin: 0; font-size: 13px; color: var(--vp-c-text-2); line-height: 1.6;">11 种标注 | AI OCR/翻译 | MCP 扩展</p>
 </a>
 
+<a href="https://agilecast.ruoyi.plus" target="_blank" rel="noopener noreferrer" class="product-preview-card">
+  <img src="/products/agilecast.svg" alt="AgileCast" style="width: 48px; height: 48px; object-fit: contain; margin-bottom: 12px;" />
+  <h4 style="margin: 0 0 8px; font-size: 18px; color: var(--vp-c-text-1);">AgileCast</h4>
+  <p style="margin: 0 0 8px; font-size: 13px; color: #0EA5E9; font-weight: 500;">录完就是成片，还能让 AI 替你录教程</p>
+  <p style="margin: 0; font-size: 13px; color: var(--vp-c-text-2); line-height: 1.6;">AI 字幕 / 章节 / 剪辑建议 | MCP 做教程 | 原片不覆盖</p>
+</a>
+
 <a href="https://kb.ruoyi.plus/" target="_blank" rel="noopener noreferrer" class="product-preview-card">
   <img src="/products/knowledge-base.png" alt="本地知识库" style="width: 48px; height: 48px; object-fit: contain; margin-bottom: 12px;" />
   <h4 style="margin: 0 0 8px; font-size: 18px; color: var(--vp-c-text-1);">本地知识库</h4>
   <p style="margin: 0 0 8px; font-size: 13px; color: #8B5CF6; font-weight: 500;">全文搜索 · 双链 · 知识图谱 · MCP</p>
   <p style="margin: 0; font-size: 13px; color: var(--vp-c-text-2); line-height: 1.6;">12 工具 MCP | 双链图谱 | 多端同步</p>
+</a>
+
+<a href="https://storyloom.ruoyi.plus" target="_blank" rel="noopener noreferrer" class="product-preview-card">
+  <img src="/products/storyloom.png" alt="StoryLoom 故事织机" style="width: 48px; height: 48px; object-fit: contain; margin-bottom: 12px;" />
+  <h4 style="margin: 0 0 8px; font-size: 18px; color: var(--vp-c-text-1);">StoryLoom 故事织机</h4>
+  <p style="margin: 0 0 8px; font-size: 13px; color: #8B5CF6; font-weight: 500;">网文作者的本地 AI 创作工作台</p>
+  <p style="margin: 0; font-size: 13px; color: var(--vp-c-text-2); line-height: 1.6;">AI 续写救场 | Story Bible 一致性 | API Key 不出本机</p>
+</a>
+
+<a href="https://aibid.ruoyi.plus" target="_blank" rel="noopener noreferrer" class="product-preview-card">
+  <img src="/products/aibid.svg" alt="AI 标书工作站" style="width: 48px; height: 48px; object-fit: contain; margin-bottom: 12px;" />
+  <h4 style="margin: 0 0 8px; font-size: 18px; color: var(--vp-c-text-1);">AI 标书工作站</h4>
+  <p style="margin: 0 0 8px; font-size: 13px; color: #1657E0; font-weight: 500;">评分点逐条对上，废标项提前拦住</p>
+  <p style="margin: 0; font-size: 13px; color: var(--vp-c-text-2); line-height: 1.6;">招标文件智能解析 | 评分点逐条对齐 | 业务数据只存本机</p>
 </a>
 
 <a href="https://officia.ruoyi.plus" target="_blank" rel="noopener noreferrer" class="product-preview-card">

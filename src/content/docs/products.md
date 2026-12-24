@@ -131,6 +131,24 @@ description: "抓蛙师出品 — 覆盖智能编程、凭据安全、服务器�
 />
 
 <AProductCard
+  icon="lucide:camera"
+  logo="/products/agilecast.svg"
+  name="AgileCast"
+  slogan="录完就是成片，还能让 AI 替你录教程"
+  description="本地优先的 AI 录屏软件：录完自动出字幕、摘要、章节与剪辑建议，逐条审核后导出成片；内置 MCP 服务，AI 客户端可以写稿、配音、逐步录制，把教程做成成片。基于自研 Agile-Qt 框架（Qt 6 + C++20）。"
+  theme="orange"
+  :highlights="[
+    '整屏 / 窗口 / 区域录制，录制中可打点、标精彩、画标注',
+    'AI 字幕、摘要与章节，静音、口癖与说错重说都给剪辑建议',
+    '人工审核每一刀，导出新文件，原片不覆盖',
+    '内置 MCP 服务：AI 写稿、配音、逐步录制、合成成片'
+  ]"
+  :actions="[
+    { text: '访问官网', link: 'https://agilecast.ruoyi.plus' }
+  ]"
+/>
+
+<AProductCard
   icon="lucide:library"
   logo="/products/knowledge-base.png"
   name="本地知识库"
@@ -147,6 +165,43 @@ description: "抓蛙师出品 — 覆盖智能编程、凭据安全、服务器�
   :actions="[
     { text: '访问官网', link: 'https://kb.ruoyi.plus/' },
     { text: '视频讲解', link: 'https://www.bilibili.com/video/BV1xvosBREbr' }
+  ]"
+/>
+
+<AProductCard
+  icon="lucide:book-open"
+  logo="/products/storyloom.png"
+  name="StoryLoom 故事织机"
+  slogan="网文作者的本地 AI 创作工作台"
+  description="把情节线和角色一致性线，编织成一块布。AI 续写救场、Story Bible 一致性资产，云端算力，API Key 不出本机。"
+  theme="purple"
+  :highlights="[
+    'AI 辅助创作：选题、大纲、续写、扩写、润色、卡文救场、整章生成，流式输出边写边看',
+    'Story Bible 故事圣经：角色卡、世界观词条、时间线，沉淀为一致性资产',
+    '一致性守护：逐条比对角色、世界观、时间线的硬冲突，一键修复',
+    '多供应商自由组合：DeepSeek、通义千问、Kimi、智谱 GLM、Claude、OpenAI 兼容端点与本地 Ollama',
+    '本地优先：所有 AI 调用经 Rust 后端代理，API Key 本机加密，稿件存本地 SQLite'
+  ]"
+  :actions="[
+    { text: '访问官网', link: 'https://storyloom.ruoyi.plus' }
+  ]"
+/>
+
+<AProductCard
+  icon="lucide:file-text"
+  logo="/products/aibid.svg"
+  name="AI 标书工作站"
+  slogan="评分点逐条对上，废标项提前拦住"
+  description="面向投标企业的桌面软件：读懂招标文件，拆出评分点与废标项，按评分点一步步写完技术标与商务标，导出前逐项预检。Windows / macOS / Linux，业务数据只存本机。"
+  theme="blue"
+  :highlights="[
+    '招标文件解析：评分标准、资格要求、废标项一次拆清',
+    '按评分点写作：每个评分点对应一节，写到哪、缺什么一目了然',
+    '偏离表与预检：导出前逐项核对，废标项提前拦住',
+    '企业资产库：资质、业绩、人员、素材复用，越用越快'
+  ]"
+  :actions="[
+    { text: '访问官网', link: 'https://aibid.ruoyi.plus' }
   ]"
 />
 
