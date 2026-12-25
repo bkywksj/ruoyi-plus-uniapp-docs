@@ -58,7 +58,7 @@ public class Goods extends TenantEntity {
 #### 商品服务功能
 - **CRUD操作**：商品的增删改查
 - **状态管理**：上架、下架状态控制
-- **库存管理**：库存数量实时更新
+- **库存管理**：付款成功后扣减，未发货退款时退回；库存为空表示不限量，0 表示售罄
 - **分类管理**：商品分类组织
 - **搜索功能**：支持多字段模糊搜索
 
@@ -174,7 +174,9 @@ public class OrderPayController {
         // 设置系统字段
         bo.setOrderNo(orderNo);
         bo.setUserId(LoginHelper.getUserId());
-        bo.setTotalAmount(NumberUtil.mul(bo.getPrice(), bo.getQuantity()));
+        // 金额不采用前端传的值，由订单服务按商品表的价格计算
+        bo.setTotalAmount(null);
+        bo.setActualAmount(null);
         bo.setOrderStatus(DictOrderStatus.PENDING.getValue());
 
         // 保存订单
@@ -296,7 +298,7 @@ public class OrderPaymentEventListener {
             case WECHAT:
             case ALIPAY:
             case UNIONPAY:
-                // 在线支付后续逻辑：减库存、发送通知、记录积分、触发发货
+                // 在线支付后续逻辑：发送通知、记录积分、触发发货（库存已在更新订单状态时扣减）
                 handleOnlinePaymentSuccess(event);
                 break;
             case BALANCE:
@@ -318,7 +320,7 @@ public class OrderPaymentEventListener {
 
 1. **商品选择**：用户选择商品和数量
 2. **订单生成**：系统生成唯一订单号
-3. **数据校验**：验证商品信息、库存等
+3. **数据校验**：从商品表读取价格，检查商品是否上架、库存是否足够
 4. **订单保存**：保存订单到数据库
 5. **返回结果**：返回订单信息供支付使用
 
@@ -329,8 +331,10 @@ public CreateOrderVo createOrder(CreateOrderBo bo) {
     try {
         log.info("开始创建订单: goodsId={}, userId={}", bo.getGoodsId(), bo.getUserId());
 
-        // 1. 数据校验
+        // 1. 名称、图片、价格从商品表读取，再校验数据和库存
+        GoodsSku sku = fillGoodsInfo(bo);
         validateOrderData(bo);
+        checkStock(bo.getGoodsId(), sku != null ? sku.getId() : null, bo.getQuantity());
 
         // 2. 创建订单实体
         Order order = new Order();
@@ -483,8 +487,7 @@ GET /api/pageGoods?searchValue=手机&category=电子产品
 POST /api/order/createOrder
 {
   "goodsId": 1,
-  "goodsName": "iPhone 15",
-  "price": 5999.00,
+  "skuId": 11,        // 多规格商品必填，单规格不传
   "quantity": 1,
   "buyerRemark": "请尽快发货"
 }
@@ -655,9 +658,7 @@ const getGoodsList = async () => {
 const createOrder = async (goods) => {
   const orderData = {
     goodsId: goods.id,
-    goodsName: goods.name,
-    goodsImg: goods.img,
-    price: goods.price,
+    skuId: goods.skuId, // 多规格商品必填；价格由后端计算，不用传
     quantity: 1,
     buyerRemark: ''
   };
@@ -725,7 +726,7 @@ const wxPay = async (orderNo) => {
 ### 业务设计
 - **订单号生成**：使用时间戳+随机数确保唯一性
 - **状态管理**：设计合理的订单状态流转
-- **并发控制**：库存扣减使用乐观锁或分布式锁
+- **并发控制**：扣库存时把「库存足够」写进更新条件，由数据库判断，不会扣成负数
 - **数据一致性**：关键操作使用事务保证
 
 ### 安全考虑
