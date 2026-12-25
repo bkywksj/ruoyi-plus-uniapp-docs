@@ -236,7 +236,7 @@ langchain4j:
     min-score: 0.7  # 最小相似度分数
     chunk-size: 500  # 文档分块大小
     chunk-overlap: 50  # 分块重叠大小
-    vector-store-type: memory  # 向量存储类型: memory, milvus
+    vector-store-type: memory  # 只内置 memory，其他向量库需自己注册
 ```
 
 
@@ -736,69 +736,27 @@ private AiChatResponse handleContinuousChat(
 
 ### RAG 检索增强模式
 
-RAG 模式结合知识库进行回答：
+RAG 模式先检索知识库，再带着资料和会话历史提问，并返回资料出处。资料只随这一轮发送，历史里只保存用户原话和回答：
 
 ```java
-private AiChatResponse handleRagChat(
-    ChatModel chatModel,
-    ChatRequest request,
-    String sessionId
-) {
-    long startTime = System.currentTimeMillis();
-
-    // 检索相关文档
-    List<TextSegment> relevantDocuments = retrieveDocuments(
-        request.getMessage(),
-        request.getKnowledgeBaseIds()
-    );
-
-    // 构建增强提示词
-    String augmentedPrompt = buildRagPrompt(request.getMessage(), relevantDocuments);
-
-    // 获取会话记忆
-    ChatMemory memory = chatMemoryManager.getOrCreateMemory(sessionId);
-
-    // 添加增强后的用户消息
-    memory.add(UserMessage.from(augmentedPrompt));
-
-    // 调用模型
-    ChatResponse response = chatModel.chat(memory.messages());
-
-    // 添加AI回复到记忆
-    memory.add(response.aiMessage());
-
-    long responseTime = System.currentTimeMillis() - startTime;
-
-    // 构建引用信息
-    List<Reference> references = buildReferences(relevantDocuments);
-
-    return AiChatResponse.builder()
-        .sessionId(sessionId)
-        .messageId(generateMessageId())
-        .content(response.aiMessage().text())
-        .tokenUsage(convertTokenUsage(response.tokenUsage()))
-        .responseTime(responseTime)
-        .references(references)
-        .finished(true)
-        .build();
+private AiChatResponse handleRagChat(ChatModel chatModel, ChatRequest request, String sessionId) {
+    List<DocumentReference> references = retrieveReferences(request);
+    String prompt = ragService.buildRagPrompt(request.getMessage(), references);
+    return chatWithMemory(chatModel, request, sessionId, prompt).setReferences(references);
 }
 
-private String buildRagPrompt(String question, List<TextSegment> documents) {
-    StringBuilder context = new StringBuilder();
-    for (TextSegment doc : documents) {
-        context.append(doc.text()).append("\n\n");
+private List<DocumentReference> retrieveReferences(ChatRequest request) {
+    if (ragService == null) {
+        throw ServiceException.of("知识库检索没有开启，请先配置 langchain4j.rag.enabled=true");
     }
-
-    return String.format("""
-        请根据以下参考资料回答问题。如果参考资料中没有相关信息，请明确说明。
-
-        参考资料：
-        %s
-
-        问题：%s
-        """, context, question);
+    return ragService.retrieve(
+        request.getMessage(), properties.getRag().getMaxResults(), request.getKnowledgeBaseIds());
 }
 ```
+
+- `langchain4j.rag.enabled` 默认关闭，没有开启时使用 RAG 模式会返回错误
+- 没有查到资料时，会要求模型说明没有查到，不让它自己编造
+- 不传 `knowledgeBaseIds` 时只查公共资料
 
 **使用场景**：
 - 企业知识库问答
@@ -1462,19 +1420,20 @@ public class ChatRequest {
 
     /**
      * 温度参数 (0.0-2.0)
-     * 越高越随机，越低越确定
+     * 越高越随机，越低越确定；不传沿用后端配置
      */
     private Double temperature;
 
     /**
-     * 最大Token数
+     * 最大Token数；不传沿用后端配置
      */
     private Integer maxTokens;
 
     /**
-     * 知识库ID列表 (RAG模式)
+     * 知识库ID列表 (RAG模式)；不传只查公共资料
+     * 这里不判断权限，只能放当前用户有权查看的知识库
      */
-    private List<String> knowledgeBaseIds;
+    private List<Long> knowledgeBaseIds;
 }
 ```
 
@@ -1540,7 +1499,7 @@ public class AiChatResponse {
     /**
      * 引用资料 (RAG模式)
      */
-    private List<Reference> references;
+    private List<DocumentReference> references;
 
     /**
      * 错误信息
@@ -1708,7 +1667,7 @@ request.setMessage("继续上面的话题...");
 // RAG模式 - 需要知识库支持
 ChatRequest request = new ChatRequest();
 request.setMode(ChatMode.RAG);
-request.setKnowledgeBaseIds(List.of("kb-001", "kb-002"));
+request.setKnowledgeBaseIds(List.of(1001L, 1002L));
 request.setMessage("公司的年假政策是什么？");
 ```
 
@@ -1930,7 +1889,8 @@ public class DocumentQA {
     @Autowired
     private ChatService chatService;
 
-    public String ask(String question, List<String> knowledgeBaseIds) {
+    /** knowledgeBaseIds 要先确认当前用户有权查看 */
+    public String ask(String question, List<Long> knowledgeBaseIds) {
         ChatRequest request = new ChatRequest();
         request.setMode(ChatMode.RAG);
         request.setKnowledgeBaseIds(knowledgeBaseIds);
@@ -2101,10 +2061,15 @@ public class EmbeddingService {
 ```yaml
 langchain4j:
   embedding:
-    model-name: text-embedding-3-small  # 嵌入模型名称
-    dimension: 1536                      # 向量维度
-    batch-size: 100                      # 批处理大小
+    provider: qianwen                    # openai（含兼容 OpenAI 协议的服务）、qianwen、ollama；不填沿用 default-provider
+    api-key: ${EMBEDDING_API_KEY:}       # 不填沿用同厂商聊天模型的密钥
+    base-url:                            # 不填沿用同厂商的地址；填了就必须同时填 api-key（ollama 除外）
+    model-name: text-embedding-v3        # 向量模型名称，要和厂商对应
+    dimension: 1024                      # 不会传给模型，只供自己接向量库建表时使用
+    batch-size: 100                      # 每次请求最多带几段
 ```
+
+DeepSeek 没有向量接口，`provider` 为 `deepseek` 时会使用 `openai` 的配置；Claude 也没有，需要另外指定一家。
 
 ### 使用示例
 
@@ -2135,132 +2100,67 @@ public class DocumentSearchService {
 
 ### 支持的嵌入模型
 
-| 提供商 | 模型名称 | 向量维度 | 说明 |
+| 厂商 | `provider` | 模型示例 | 说明 |
 |--------|----------|----------|------|
-| OpenAI | text-embedding-3-small | 1536 | 推荐，性价比高 |
-| OpenAI | text-embedding-3-large | 3072 | 更高精度 |
-| OpenAI | text-embedding-ada-002 | 1536 | 旧版模型 |
-| 本地 | all-MiniLM-L6-v2 | 384 | 本地模型，需启用依赖 |
+| OpenAI 及兼容服务 | `openai` | text-embedding-3-small | 用 `base-url` 指定兼容服务的地址 |
+| 通义千问 | `qianwen` | text-embedding-v3 | 使用 DashScope 接口 |
+| Ollama | `ollama` | bge-m3 | 本地运行，不需要密钥 |
 
 ## RagService 检索增强服务
 
 ### 服务架构
 
-`RagService` 提供完整的 RAG（检索增强生成）能力，包括文档向量化、存储和检索：
+`RagService` 负责文档入库、更新、删除、检索和拼提示词，主要方法如下：
 
 ```java
-@Slf4j
 public class RagService {
 
-    private final LangChain4jProperties properties;
-    private final EmbeddingService embeddingService;
-    private final EmbeddingStore<TextSegment> embeddingStore;
+    /** 公共资料的知识库编号 */
+    public static final Long PUBLIC_KNOWLEDGE_BASE_ID = 0L;
 
-    /**
-     * 添加文档到向量库
-     */
-    public void addDocument(String documentId, String content) {
-        // 分割文档
-        List<TextSegment> segments = splitDocument(content, documentId);
+    /** 添加公共文档；编号相同的旧内容会被替换 */
+    public void addDocument(String documentId, String content)
 
-        // 批量向量化
-        List<Embedding> embeddings = embeddingService.embedSegments(segments);
+    /** 添加文档到指定知识库；knowledgeBaseId 为空表示公共资料 */
+    public void addDocument(String documentId, String documentName, String content, Long knowledgeBaseId)
 
-        // 存储到向量库
-        embeddingStore.addAll(embeddings, segments);
+    /** 批量添加，从元数据读取 id（必填）、name、knowledgeBaseId */
+    public void addDocuments(List<Document> documents)
 
-        log.info("Added document {} with {} segments", documentId, segments.size());
-    }
+    /** 检索公共资料 */
+    public List<DocumentReference> retrieve(String query, int maxResults)
 
-    /**
-     * 检索相关文档
-     */
-    public List<DocumentReference> retrieve(String query, int maxResults) {
-        // 向量化查询
-        List<Float> queryEmbedding = embeddingService.embed(query);
+    /** 检索指定知识库；knowledgeBaseIds 为空只查公共资料 */
+    public List<DocumentReference> retrieve(String query, int maxResults, List<Long> knowledgeBaseIds)
 
-        // 转换为Embedding对象
-        float[] floatArray = new float[queryEmbedding.size()];
-        for (int i = 0; i < queryEmbedding.size(); i++) {
-            floatArray[i] = queryEmbedding.get(i);
-        }
-        Embedding embedding = new Embedding(floatArray);
+    /** 把资料和问题拼成提示词 */
+    public String buildRagPrompt(String query, List<DocumentReference> references)
 
-        // 执行检索
-        List<EmbeddingMatch<TextSegment>> matches = embeddingStore.search(
-            EmbeddingSearchRequest.builder()
-                .queryEmbedding(embedding)
-                .maxResults(maxResults)
-                .minScore(properties.getRag().getMinScore())
-                .build()
-        ).matches();
+    /** 删除文档 */
+    public void removeDocument(String documentId)
+    public void removeDocument(String documentId, Long knowledgeBaseId)
 
-        // 转换为响应对象
-        return matches.stream()
-            .map(this::convertToReference)
-            .collect(Collectors.toList());
-    }
-
-    /**
-     * 构建RAG提示词
-     */
-    public String buildRagPrompt(String query, List<DocumentReference> references) {
-        if (CollUtil.isEmpty(references)) {
-            return query;
-        }
-
-        StringBuilder prompt = new StringBuilder();
-        prompt.append("参考以下信息回答问题：\n\n");
-
-        for (int i = 0; i < references.size(); i++) {
-            DocumentReference ref = references.get(i);
-            prompt.append(String.format("[文档%d] %s\n", i + 1, ref.getContent()));
-        }
-
-        prompt.append("\n问题：").append(query);
-        prompt.append("\n\n请基于以上参考信息，准确、详细地回答问题。如果参考信息不足以回答问题，请明确说明。");
-
-        return prompt.toString();
-    }
-
-    /**
-     * 分割文档
-     */
-    private List<TextSegment> splitDocument(String content, String documentId) {
-        Metadata metadata = new Metadata();
-        metadata.put("id", documentId);
-
-        Document document = Document.from(content, metadata);
-
-        DocumentSplitter splitter = DocumentSplitters.recursive(
-            properties.getRag().getChunkSize(),
-            properties.getRag().getChunkOverlap()
-        );
-
-        return splitter.split(document);
-    }
+    /** 清空向量库 */
+    public void clearAll()
 }
 ```
+
+文档按句子切分，识别中英文句末标点，相邻两段按完整句子重叠。
 
 ### RAG 配置详解
 
 ```yaml
 langchain4j:
   rag:
-    enabled: true                    # 是否启用RAG
-    max-results: 5                   # 检索结果数量
-    min-score: 0.7                   # 最小相似度分数（0-1）
-    chunk-size: 500                  # 文档分块大小（字符数）
-    chunk-overlap: 50                # 分块重叠大小
-    vector-store-type: memory        # 向量存储类型: memory, milvus, pgvector
-
-    # Milvus 向量数据库配置
-    milvus:
-      host: localhost
-      port: 19530
-      collection-name: documents
-      database-name: default
+    enabled: true                    # 是否启用RAG，默认 false
+    max-results: 5                   # 每次最多取几段资料
+    min-score: 0.7                   # 最低得分；得分 = (余弦相似度 + 1) / 2，0.7 相当于余弦相似度 0.4
+    chunk-size: 500                  # 每段最多多少个字符
+    chunk-overlap: 50                # 相邻两段最多重叠多少个字符
+    vector-store-type: memory        # 只内置 memory：重启后资料丢失，多台机器之间不共享
 ```
+
+正式使用时，在项目里注册一个 `EmbeddingStore<TextSegment>` Bean（如 pgvector、Milvus），注册后 `vector-store-type` 不再起作用。没有注册就填其他类型，启动会失败。
 
 ### KnowledgeDocument 知识文档实体
 
@@ -2330,27 +2230,27 @@ public class KnowledgeDocument implements Serializable {
 
 ```java
 @Data
-public class DocumentReference {
+public class DocumentReference implements Serializable {
 
     /**
-     * 文档ID
+     * 文档编号，入库时传入的原值，数字或文字都可能
      */
-    private Long documentId;
+    private String documentId;
 
     /**
-     * 匹配内容
+     * 文档名称，入库时没有传则为空
+     */
+    private String documentName;
+
+    /**
+     * 命中的片段原文
      */
     private String content;
 
     /**
-     * 相似度分数 (0-1)
+     * 相似度得分，0 到 1
      */
     private Double score;
-
-    /**
-     * 元数据
-     */
-    private Map<String, Object> metadata;
 }
 ```
 
@@ -2365,49 +2265,32 @@ public class KnowledgeBaseService {
     private final ChatService chatService;
 
     /**
-     * 添加文档到知识库
+     * 新增和更新都调用它，编号相同的旧内容会被替换
      */
-    public void addDocument(KnowledgeDocument document) {
+    public void saveDocument(KnowledgeDocument document) {
         ragService.addDocument(
-            document.getId().toString(),
-            document.getContent()
+            String.valueOf(document.getId()),
+            document.getName(),
+            document.getContent(),
+            document.getKnowledgeBaseId()
         );
     }
 
     /**
-     * 知识库问答
+     * 知识库问答，knowledgeBaseId 要先确认当前用户有权查看
      */
-    public String queryKnowledgeBase(String question) {
-        // 1. 检索相关文档
-        List<DocumentReference> references = ragService.retrieve(question, 5);
+    public AiChatResponse ask(String sessionId, String question, Long knowledgeBaseId) {
+        AiChatResponse response = chatService.chat(new ChatRequest()
+            .setSessionId(sessionId)
+            .setMessage(question)
+            .setMode(ChatMode.RAG)
+            .setKnowledgeBaseIds(List.of(knowledgeBaseId)));
 
-        // 2. 构建增强提示词
-        String ragPrompt = ragService.buildRagPrompt(question, references);
-
-        // 3. 调用AI生成回答
-        ChatRequest request = new ChatRequest();
-        request.setMessage(ragPrompt);
-        request.setMode(ChatMode.SINGLE);
-        request.setSystemPrompt("你是一个专业的知识库问答助手，请根据提供的参考资料回答问题。");
-
-        AiChatResponse response = chatService.chat(request);
-
-        return response.getContent();
-    }
-
-    /**
-     * 批量导入文档
-     */
-    public void importDocuments(List<KnowledgeDocument> documents) {
-        for (KnowledgeDocument doc : documents) {
-            try {
-                addDocument(doc);
-                doc.setEmbeddingStatus(2); // 已完成
-            } catch (Exception e) {
-                doc.setEmbeddingStatus(3); // 失败
-                log.error("Failed to embed document: {}", doc.getId(), e);
-            }
+        // 出错时不抛异常，原因写在 error 里
+        if (StrUtil.isNotBlank(response.getError())) {
+            throw ServiceException.of(response.getError());
         }
+        return response;  // response.getReferences() 是资料出处
     }
 }
 ```
@@ -2881,9 +2764,9 @@ public class TokenManagementService {
 
 | 依赖 | 用途 | 说明 |
 |------|------|------|
-| langchain4j-embeddings-all-minilm-l6-v2 | 本地嵌入模型 | 无需 API，离线使用 |
-| langchain4j-milvus | Milvus 向量库 | 生产环境推荐 |
-| langchain4j-pgvector | PostgreSQL 向量扩展 | 已有 PG 数据库时使用 |
+| langchain4j-embeddings-all-minilm-l6-v2 | 本地嵌入模型 | 框架没有内置，需自己接入；想在本地运行可以直接用 Ollama |
+| langchain4j-milvus | Milvus 向量库 | 框架没有内置，需自己注册 `EmbeddingStore` |
+| langchain4j-pgvector | PostgreSQL 向量扩展 | 框架没有内置，需自己注册 `EmbeddingStore` |
 
 ## 性能优化
 

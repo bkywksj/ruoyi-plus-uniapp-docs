@@ -160,8 +160,10 @@ langchain4j:
     memory-enabled: true        # 是否启用记忆管理
     memory-store-type: redis    # 存储类型: memory, redis
 
-  # 嵌入配置（用于 RAG）
+  # 嵌入配置（用于 RAG，可以和聊天模型用不同的厂商；DeepSeek 没有向量接口）
   embedding:
+    provider: openai            # openai（含兼容 OpenAI 协议的服务）、qianwen、ollama
+    api-key:                    # 不填沿用同厂商聊天模型的密钥
     model-name: text-embedding-3-small
     dimension: 1536
     batch-size: 100
@@ -173,7 +175,7 @@ langchain4j:
     min-score: 0.7
     chunk-size: 500
     chunk-overlap: 50
-    vector-store-type: memory
+    vector-store-type: memory   # 只内置 memory，重启后资料丢失
 ```
 
 ### 环境变量配置
@@ -791,7 +793,7 @@ deepseek:
 - **模型工厂** - 了解如何动态切换和管理多个模型
 - **聊天服务** - 深入了解对话模式、函数调用等高级特性
 - **RAG 检索增强** - 为 AI 添加知识库，提升回答准确性
-- **向量存储** - 使用 Milvus、PgVector 等向量数据库
+- **向量存储** - 接入 pgvector、Milvus 等能持久化的向量库
 - **WebSocket 流式对话** - 实现实时聊天应用
 
 ## 完整示例代码

@@ -1188,8 +1188,9 @@ langchain4j:
     memory-enabled: true
     memory-store-type: redis
 
-  # 嵌入配置
+  # 嵌入配置（可以和聊天模型用不同的厂商）
   embedding:
+    provider: openai
     model-name: text-embedding-3-small
     dimension: 1536
     batch-size: 100
@@ -1201,7 +1202,7 @@ langchain4j:
     min-score: 0.7
     chunk-size: 500
     chunk-overlap: 50
-    vector-store-type: memory
+    vector-store-type: memory  # 只内置 memory，重启后资料丢失
 ```
 
 ### 对话模式
@@ -1230,160 +1231,103 @@ public enum ChatMode {
 public class AiChatService {
 
     private final ChatService chatService;
-    private final ChatMemoryManager memoryManager;
 
     /**
      * 单轮对话
      */
-    public String chat(String message) {
-        return chatService.chat(
-            message,
-            ChatMode.SINGLE,
-            null  // 无会话ID
-        );
+    public AiChatResponse chat(String message) {
+        return chatService.chat(new ChatRequest()
+            .setMessage(message)
+            .setMode(ChatMode.SINGLE));
     }
 
     /**
      * 多轮对话
      */
-    public String chatWithHistory(String sessionId, String message) {
-        return chatService.chat(
-            message,
-            ChatMode.CONTINUOUS,
-            sessionId
-        );
+    public AiChatResponse chatWithHistory(String sessionId, String message) {
+        return chatService.chat(new ChatRequest()
+            .setSessionId(sessionId)
+            .setMessage(message)
+            .setMode(ChatMode.CONTINUOUS));
     }
 
     /**
      * 流式对话
      */
-    public void streamChat(String message, Consumer<String> callback) {
-        chatService.streamChat(
-            message,
-            ChatMode.SINGLE,
-            null,
-            callback
-        );
-    }
-
-    /**
-     * RAG对话
-     */
-    public String ragChat(String message, List<Document> documents) {
-        return chatService.chatWithDocuments(
-            message,
-            documents,
-            ChatMode.RAG,
-            null
-        );
+    public void streamChat(String message, Consumer<AiChatResponse> callback) {
+        chatService.streamChat(new ChatRequest()
+            .setMessage(message)
+            .setMode(ChatMode.SINGLE), callback);
     }
 
     /**
      * 清除会话记忆
      */
     public void clearHistory(String sessionId) {
-        memoryManager.clear(sessionId);
+        chatService.clearSession(sessionId);
     }
 }
 ```
 
+出错时不抛异常，原因写在响应的 `error` 里。
+
 ### 向量嵌入
+
+框架已经提供 `EmbeddingService`，直接注入使用：
 
 ```java
 @Service
 @RequiredArgsConstructor
-public class EmbeddingService {
+public class SimilarityService {
 
-    private final EmbeddingModel embeddingModel;
-
-    /**
-     * 文本向量化
-     */
-    public List<Float> embed(String text) {
-        Response<Embedding> response = embeddingModel.embed(text);
-        return response.content().vectorAsList();
-    }
+    private final EmbeddingService embeddingService;
 
     /**
-     * 批量向量化
+     * 比较两段文字的相似度
      */
-    public List<List<Float>> embedBatch(List<String> texts) {
-        Response<List<Embedding>> response = embeddingModel.embedAll(texts);
-        return response.content().stream()
-            .map(Embedding::vectorAsList)
-            .collect(Collectors.toList());
+    public double compare(String text1, String text2) {
+        return embeddingService.cosineSimilarity(
+            embeddingService.embed(text1), embeddingService.embed(text2));
     }
 }
 ```
 
 ### RAG 服务
 
+配置 `langchain4j.rag.enabled=true` 后，注入 `RagService` 管理文档，用 `RAG` 模式提问：
+
 ```java
 @Service
 @RequiredArgsConstructor
-public class RagService {
+public class KnowledgeService {
 
-    private final EmbeddingService embeddingService;
-    private final VectorStore vectorStore;
+    private final RagService ragService;
     private final ChatService chatService;
 
     /**
-     * 添加文档到向量库
+     * 新增和更新都调用它，编号相同的旧内容会被替换
      */
-    public void addDocument(String content) {
-        // 1. 文档分块
-        List<String> chunks = splitDocument(content, 500, 50);
+    public void saveDocument(String documentId, String name, String content) {
+        ragService.addDocument(documentId, name, content, null);
+    }
 
-        // 2. 向量化
-        List<List<Float>> embeddings = embeddingService.embedBatch(chunks);
-
-        // 3. 存储到向量库
-        for (int i = 0; i < chunks.size(); i++) {
-            vectorStore.add(
-                IdUtil.simpleUUID(),
-                embeddings.get(i),
-                chunks.get(i)
-            );
-        }
+    public void removeDocument(String documentId) {
+        ragService.removeDocument(documentId);
     }
 
     /**
-     * 检索相关文档
+     * 依据资料回答，response.getReferences() 是资料出处
      */
-    public List<Document> retrieve(String query, int topK) {
-        // 1. 查询向量化
-        List<Float> queryEmbedding = embeddingService.embed(query);
-
-        // 2. 向量检索
-        List<VectorSearchResult> results = vectorStore.search(
-            queryEmbedding,
-            topK,
-            0.7  // 最小相似度
-        );
-
-        // 3. 转换为文档
-        return results.stream()
-            .map(result -> new Document(result.getContent()))
-            .collect(Collectors.toList());
-    }
-
-    /**
-     * RAG问答
-     */
-    public String answer(String question) {
-        // 1. 检索相关文档
-        List<Document> documents = retrieve(question, 5);
-
-        // 2. 生成回答
-        return chatService.chatWithDocuments(
-            question,
-            documents,
-            ChatMode.RAG,
-            null
-        );
+    public AiChatResponse ask(String sessionId, String question) {
+        return chatService.chat(new ChatRequest()
+            .setSessionId(sessionId)
+            .setMessage(question)
+            .setMode(ChatMode.RAG));
     }
 }
 ```
+
+默认的向量库只在内存里，重启后资料会丢。正式使用时，在项目里注册一个 `EmbeddingStore<TextSegment>` Bean 换成 pgvector、Milvus 等向量库。
 
 ---
 

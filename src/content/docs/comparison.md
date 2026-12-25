@@ -333,7 +333,7 @@ return lqw;
 |------|------|
 | 多模型 | DeepSeek、通义千问、Claude、OpenAI、Ollama |
 | 会话记忆 | Redis 存储 |
-| RAG 知识库 | memory / Milvus / PGVector 三种向量库 |
+| RAG 知识库 | 检索后回答并返回出处，按知识库隔离；内置内存向量库，可接入 pgvector、Milvus |
 | 流式对话 | WebSocket 实时推送 |
 
 上游 6.x 的 AI 能力绑定在第三方闭源组件上，模块本身仅两个配置类，不含 AI 逻辑。

@@ -485,6 +485,11 @@ public String ragChat(String question, List<Long> knowledgeBaseIds) {
 }
 ```
 
+- 需要先配置 `langchain4j.rag.enabled=true`，没有开启时会返回错误
+- 不传 `knowledgeBaseIds` 时只查公共资料
+- 这里不判断权限，只能传当前用户有权查看的知识库，不要直接使用前端传来的编号
+- 流式对话的出处随完成消息一起返回
+
 ### 额外参数传递
 
 ```java
@@ -524,11 +529,12 @@ public AiChatResponse chat(ChatRequest request) {
             ? request.getProvider()
             : properties.getDefaultProvider();
 
-        // 3. 创建聊天模型（1.x：ChatModel；传入 thinking 覆盖项）
+        // 3. 创建聊天模型（1.x：ChatModel；传入思考、温度和最大 Token 数的覆盖项）
         ChatModel chatModel = modelFactory.createChatModel(
             provider,
             request.getModelName(),
-            resolveThinkingOptions(request)
+            resolveThinkingOptions(request),
+            resolveGenerationOptions(request)
         );
 
         // 4. 根据对话模式处理
@@ -571,11 +577,12 @@ public void streamChat(ChatRequest request, Consumer<AiChatResponse> responseCon
             ? request.getProvider()
             : properties.getDefaultProvider();
 
-        // 3. 创建流式聊天模型（1.x：StreamingChatModel；传入 thinking 覆盖项）
+        // 3. 创建流式聊天模型（1.x：StreamingChatModel；传入思考、温度和最大 Token 数的覆盖项）
         StreamingChatModel streamingModel = modelFactory.createStreamingChatModel(
             provider,
             request.getModelName(),
-            resolveThinkingOptions(request)
+            resolveThinkingOptions(request),
+            resolveGenerationOptions(request)
         );
 
         // 4. 根据对话模式处理
@@ -1111,17 +1118,17 @@ public class ChatRequest implements Serializable {
     private String systemPrompt;
 
     /**
-     * 温度参数 - 控制输出随机性 (0.0-2.0)
+     * 温度参数 - 控制输出随机性 (0.0-2.0)，不传沿用后端配置
      */
     private Double temperature;
 
     /**
-     * 最大Token数 - 限制输出长度
+     * 最大Token数 - 限制输出长度，不传沿用后端配置
      */
     private Integer maxTokens;
 
     /**
-     * 知识库ID列表 - RAG模式使用
+     * 知识库ID列表 - RAG模式使用，不传只查公共资料
      */
     private List<Long> knowledgeBaseIds;
 
@@ -1267,10 +1274,10 @@ public class TokenUsage implements Serializable {
 | `modelName` | String | 配置默认值 | 模型名称 |
 | `sessionId` | String | 自动生成 | 会话ID |
 | `systemPrompt` | String | 无 | 系统提示词 |
-| `temperature` | Double | `0.7` | 温度参数 |
-| `maxTokens` | Integer | `2048` | 最大Token数 |
+| `temperature` | Double | 配置默认值 | 温度参数；Claude 的上限是 1，超出按 1 处理 |
+| `maxTokens` | Integer | 配置默认值 | 最大Token数 |
 | `stream` | Boolean | `true` | 是否流式 |
-| `knowledgeBaseIds` | `List<Long>` | 无 | 知识库ID列表 |
+| `knowledgeBaseIds` | `List<Long>` | 只查公共资料 | 知识库ID列表，RAG 模式使用 |
 | `extraParams` | `Map<String, Object>` | 无 | 额外参数 |
 
 ## 使用场景

@@ -118,8 +118,8 @@ DeepSeek 是国产大模型，以高性价比著称，特别适合中文场景�
 
 ```java
 // DeepSeek 模型创建实现（LangChain4j 1.14.1）
-private ChatModel createDeepSeekChatModel(String modelName, ThinkingOptions thinking) {
-    ModelConfig config = effectiveConfig(properties.getDeepseek(), thinking);
+private ChatModel createDeepSeekChatModel(String modelName, ThinkingOptions thinking, GenerationOptions generation) {
+    ModelConfig config = effectiveConfig(properties.getDeepseek(), thinking, generation);
     validateConfig(config, "DeepSeek");
 
     // 使用 OpenAI SDK 调用 DeepSeek API（OpenAI 兼容协议）
@@ -161,8 +161,8 @@ private ChatModel createDeepSeekChatModel(String modelName, ThinkingOptions thin
 
 ```java
 // 通义千问模型创建实现（LangChain4j 1.14.1）
-private ChatModel createQianWenChatModel(String modelName, ThinkingOptions thinking) {
-    ModelConfig config = effectiveConfig(properties.getQianwen(), thinking);
+private ChatModel createQianWenChatModel(String modelName, ThinkingOptions thinking, GenerationOptions generation) {
+    ModelConfig config = effectiveConfig(properties.getQianwen(), thinking, generation);
     validateConfig(config, "QianWen");
 
     QwenChatModel.QwenChatModelBuilder builder = QwenChatModel.builder()
@@ -198,15 +198,15 @@ Claude 是 Anthropic 公司推出的 AI 助手，以安全性和推理能力著�
 
 ```java
 // Claude 模型创建实现（LangChain4j 1.14.1）
-private ChatModel createClaudeChatModel(String modelName, ThinkingOptions thinking) {
-    ModelConfig config = effectiveConfig(properties.getClaude(), thinking);
+private ChatModel createClaudeChatModel(String modelName, ThinkingOptions thinking, GenerationOptions generation) {
+    ModelConfig config = effectiveConfig(properties.getClaude(), thinking, generation);
     validateConfig(config, "Claude");
 
     AnthropicChatModel.AnthropicChatModelBuilder builder = AnthropicChatModel.builder()
             .apiKey(config.getApiKey())
             .baseUrl(getBaseUrl(config, ModelProvider.CLAUDE))
             .modelName(getModelName(modelName, config, "claude-3-5-sonnet-20241022"))
-            .temperature(config.getTemperature())
+            .temperature(claudeTemperature(config))  // Claude 的上限是 1，超出按 1 处理
             .topP(config.getTopP())
             .maxTokens(config.getMaxTokens())
             .timeout(properties.getTimeout())
@@ -238,8 +238,8 @@ OpenAI 是 AI 领域的先驱，GPT 系列模型生态最为成熟，使用 Open
 
 ```java
 // OpenAI 模型创建实现（LangChain4j 1.14.1）
-private ChatModel createOpenAiChatModel(String modelName, ThinkingOptions thinking) {
-    ModelConfig config = effectiveConfig(properties.getOpenai(), thinking);
+private ChatModel createOpenAiChatModel(String modelName, ThinkingOptions thinking, GenerationOptions generation) {
+    ModelConfig config = effectiveConfig(properties.getOpenai(), thinking, generation);
     validateConfig(config, "OpenAI");
 
     OpenAiChatModel.OpenAiChatModelBuilder builder = OpenAiChatModel.builder()
@@ -280,14 +280,19 @@ Ollama 是本地模型部署方案，无需 API Key，适合隐私敏感场景�
 
 ```java
 // Ollama 模型创建实现（LangChain4j 1.14.1）
-private ChatModel createOllamaChatModel(String modelName, ThinkingOptions thinking) {
-    ModelConfig config = effectiveConfig(properties.getOllama(), thinking);
+private ChatModel createOllamaChatModel(String modelName, ThinkingOptions thinking, GenerationOptions generation) {
+    ModelConfig config = effectiveConfig(properties.getOllama(), thinking, generation);
 
     OllamaChatModel.OllamaChatModelBuilder builder = OllamaChatModel.builder()
             .baseUrl(getBaseUrl(config, ModelProvider.OLLAMA))
             .modelName(getModelName(modelName, config, "llama3.2"))
             .temperature(config.getTemperature())
             .timeout(Duration.ofMinutes(5));  // 本地模型需要更长超时
+
+    // 只在请求明确指定时限制长度，不指定时保持 Ollama 自己的默认值
+    if (generation.hasMaxTokens()) {
+        builder.numPredict(generation.maxTokens());
+    }
 
     // Ollama 推理模型（deepseek-r1 / qwq）：通过 think=true 暴露思考块
     if (Boolean.TRUE.equals(config.getEnableThinking())) {
@@ -609,8 +614,9 @@ langchain4j:
     memory-enabled: true
     memory-store-type: redis
 
-  # 嵌入配置
+  # 嵌入配置（可以和聊天模型用不同的厂商）
   embedding:
+    provider: openai  # openai（含兼容 OpenAI 协议的服务）、qianwen、ollama；不填沿用 default-provider
     model-name: text-embedding-3-small
     dimension: 1536
     batch-size: 100
@@ -624,6 +630,24 @@ langchain4j:
     chunk-overlap: 50
     vector-store-type: memory
 ```
+
+### 按请求覆盖温度和长度
+
+配置文件里的 `temperature` 和 `max-tokens` 是默认值。单次请求需要不同的值时，用 `GenerationOptions` 传入，不影响其他请求：
+
+```java
+ChatModel model = modelFactory.createChatModel(
+    "deepseek",
+    null,                                           // 模型名称，null 沿用配置
+    ModelFactory.ThinkingOptions.NONE,              // 思考参数沿用配置
+    new ModelFactory.GenerationOptions(0.2, 1000)   // 温度、最大 Token 数，null 沿用配置
+);
+```
+
+通过 `ChatService` 对话时，设置 `ChatRequest` 的 `temperature` 和 `maxTokens` 即可。
+
+- Claude 的温度上限是 1，超出时按 1 处理
+- Claude 开启思考时，`maxTokens` 必须大于 1024；小于等于 1024 时，本次不开启思考
 
 ## 高级用法
 
@@ -1448,6 +1472,9 @@ public class LangChain4jProperties {
 
     @Data
     public static class EmbeddingConfig {
+        private String provider;  // 为空沿用 defaultProvider
+        private String apiKey;    // 为空沿用同厂商聊天模型的密钥
+        private String baseUrl;   // 为空沿用同厂商的地址
         private String modelName = "text-embedding-3-small";
         private Integer dimension = 1536;
         private Integer batchSize = 100;
@@ -1460,7 +1487,7 @@ public class LangChain4jProperties {
         private Double minScore = 0.7;
         private Integer chunkSize = 500;
         private Integer chunkOverlap = 50;
-        private String vectorStoreType = "memory";
+        private String vectorStoreType = "memory";  // 只内置 memory
         private MilvusConfig milvus = new MilvusConfig();
     }
 
