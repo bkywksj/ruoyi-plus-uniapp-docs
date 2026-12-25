@@ -119,6 +119,12 @@
     "backend/modules/workflow/instance.html": {
       "reason": "工作流对齐 warm-flow 2.1.1（io.github.sgs98 坐标、Command API、字符串状态码与协作方式、def_config / node_config 配置抄送与自动审批、发布校验、完成判定）；删去代码里不存在的 setVariable 接口等示例",
       "codesRemoved": 4
+    },
+    "changelog.html": {
+      "reason": "补 7.13 商城下单价格与库存以后端为准（升级说明与检查项）"
+    },
+    "backend/modules/business/mall.html": {
+      "reason": "商城示例改为后端计算价格、多规格传 skuId，库存说明改为付款后扣减"
     }
   }
 }
