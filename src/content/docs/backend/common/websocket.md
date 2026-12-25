@@ -15,7 +15,7 @@ WebSocket 通讯模块 (`ruoyi-common-websocket`) 提供实时双向通信与消
 - **多连接支持**：同一用户可在多个设备/浏览器标签页建立多个连接，避免互相挤号
 - **分布式消息分发**：基于 Redis 发布订阅机制实现跨服务实例消息推送
 - **用户认证集成**：集成 SaToken 认证框架，确保连接安全
-- **智能消息路由**：优先本地发送，跨实例自动路由
+- **多设备都能收到**：消息统一经 Redis 分发，同一用户的设备连在不同实例上也不会漏
 - **会话管理**：线程安全的用户会话管理，支持三级映射结构
 - **心跳检测**：内置心跳机制保持连接活跃
 - **权限控制**：细粒度的管理员权限控制，支持超级管理员和租户管理员
@@ -140,7 +140,7 @@ websocket:
 
 **WebSocketUtils** - 工具类
 - 消息发送（单点、批量、群发）
-- 智能消息路由分发
+- 发给指定用户的消息，自动送到所有实例
 - 跨租户消息发送（超级管理员专用）
 - 全局消息广播（超级管理员专用）
 - Redis发布订阅消息处理
@@ -166,29 +166,26 @@ websocket:
 
 ## 消息流转机制
 
-### 智能分发策略
+### 消息分发策略
 
-1. **本地优先**：优先在当前服务实例内直接发送消息给用户的所有连接
-2. **跨实例路由**：对于不在当前实例的用户，通过Redis发布订阅机制分发到其他实例
+1. **统一走 Redis**：`publishMessage` 把消息发到 Redis 主题，每个服务实例（包括当前实例）都会收到
+2. **各发各的**：每个实例只发给连在本机的用户。同一用户的手机和电脑连在不同实例上，两边都能收到
 3. **租户隔离**：确保消息只在指定租户内传递
 4. **多连接支持**：向用户的所有活跃连接发送消息
 
 ### 消息流程图
 
 ```text
-发送消息 → 检查租户权限 → 获取目标用户连接
-                ↓              ↓
-             权限验证        本地连接存在？
-                ↓              ↓              ↓
-             通过检查      发送到所有连接    加入Redis队列
-                            ↓              ↓
-                          完成          发布到主题
-                                         ↓
-                                    其他实例监听
-                                         ↓
-                                    租户上下文切换
-                                         ↓
-                                    处理并发送到所有连接
+publishMessage(用户, 消息)
+        ↓  写入租户 ID
+  Redis 主题 global:websocket
+        ↓  每个实例都收到
+┌───────────────┬───────────────┐
+│    实例 A     │    实例 B     │
+│ 切到消息的租户 │ 切到消息的租户 │
+│ 查本机的连接   │ 查本机的连接   │
+│ 有就逐条发送   │ 有就逐条发送   │
+└───────────────┴───────────────┘
 ```
 
 ## API 使用指南
@@ -590,7 +587,7 @@ public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse res
 
 **消息处理**：
 1. 从会话属性中获取用户信息
-2. 验证租户上下文
+2. 切到用户所属租户（回调里取不到当前登录用户，以握手时记下的为准）
 3. 处理心跳检测（支持多种格式）
 4. 构造消息传输对象
 5. 调用消息发布机制
@@ -604,7 +601,7 @@ public boolean beforeHandshake(ServerHttpRequest request, ServerHttpResponse res
 
 ### 多租户分布式消息分发机制
 
-**智能路由算法**：
+**发布消息**：
 
 ```java
 public static void publishMessage(WebSocketMessageDto webSocketMessage) {
@@ -612,33 +609,17 @@ public static void publishMessage(WebSocketMessageDto webSocketMessage) {
     if (StringUtils.isBlank(webSocketMessage.getTenantId())) {
         webSocketMessage.setTenantId(TenantHelper.getTenantId());
     }
-    
-    String targetTenantId = webSocketMessage.getTenantId();
-    List<Long> unsentUserIds = new ArrayList<>();
 
-    // 第一阶段：本地会话处理（在目标租户上下文中）
-    for (Long userId : webSocketMessage.getUserIds()) {
-        if (WebSocketSessionHolder.isUserOnline(userId)) {
-            // 用户在当前实例，发送到用户的所有连接
-            sendMessage(userId, webSocketMessage.getMessage());
-        } else {
-            // 用户不在当前实例，标记为待分发
-            unsentUserIds.add(userId);
-        }
-    }
+    WebSocketMessageDto broadcastMessage = WebSocketMessageDto.of(
+        webSocketMessage.getUserIds(), webSocketMessage.getMessage());
+    broadcastMessage.setTenantId(webSocketMessage.getTenantId()); // 保持租户信息
 
-    // 第二阶段：跨实例分发
-    if (CollUtil.isNotEmpty(unsentUserIds)) {
-        WebSocketMessageDto broadcastMessage = WebSocketMessageDto.of(unsentUserIds, webSocketMessage.getMessage());
-        broadcastMessage.setTenantId(targetTenantId); // 保持租户信息
-
-        // 通过Redis发布订阅分发到其他实例
-        RedisUtils.publish(WEB_SOCKET_TOPIC, broadcastMessage, consumer -> {
-            log.info("WebSocket跨实例消息分发 - 租户: {}, 目标用户：{}", targetTenantId, unsentUserIds);
-        });
-    }
+    // 发到 Redis，由每个实例（包括当前实例）各自发给连在本机的用户
+    RedisUtils.publish(WEB_SOCKET_TOPIC, broadcastMessage, consumer -> { /* 记录日志 */ });
 }
 ```
+
+不能因为用户在当前实例在线就只在本机发送：他的另一台设备可能连在别的实例上，只发本机会漏掉。
 
 **多租户订阅处理机制**：
 
@@ -981,36 +962,10 @@ public class MessageCompressor {
 
 ### 分布式性能优化
 
-#### 1. 本地优先策略
+#### 1. 按需选择发送方式
 
-系统采用本地优先发送策略，减少Redis通信开销：
-
-```java
-public static void publishMessage(WebSocketMessageDto webSocketMessage) {
-    List<Long> userIds = webSocketMessage.getUserIds();
-    List<Long> unsentUserIds = new ArrayList<>();
-
-    // 第一阶段：本地会话处理（无Redis开销）
-    for (Long userId : userIds) {
-        if (WebSocketSessionHolder.isUserOnline(userId)) {
-            // 用户在当前实例，直接发送
-            sendMessage(userId, webSocketMessage.getMessage());
-        } else {
-            unsentUserIds.add(userId);
-        }
-    }
-
-    // 第二阶段：仅对不在本地的用户通过Redis分发
-    if (CollUtil.isNotEmpty(unsentUserIds)) {
-        WebSocketMessageDto broadcastMessage = WebSocketMessageDto.of(
-            unsentUserIds, webSocketMessage.getMessage()
-        );
-        RedisUtils.publish(WEB_SOCKET_TOPIC, broadcastMessage, consumer -> {
-            log.info("跨实例消息分发 - 目标用户: {}", unsentUserIds);
-        });
-    }
-}
-```
+- 发给用户：用 `publishMessage`，经 Redis 送到所有实例
+- 回复当前这条连接（如 AI 对话逐字输出）：用 `WebSocketUtils.sendMessage(session, message)`，直接发送，不经过 Redis
 
 #### 2. Redis发布订阅优化
 
@@ -1700,10 +1655,9 @@ public class MessageContentFilter {
    - 确保Redis连接稳定可用
    - 配置合适的连接池大小
 
-2. **本地优先策略**
-   - 优先在当前实例发送消息
-   - 仅对不在本实例的用户通过Redis分发
-   - 减少不必要的Redis通信开销
+2. **在线信息只统计本机**
+   - 在线用户、连接统计、强制断开等接口，只处理收到请求的那个实例
+   - 需要全部实例的结果时，要自己汇总
 
 ## 常见问题
 
