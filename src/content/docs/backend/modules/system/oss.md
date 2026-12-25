@@ -123,7 +123,7 @@ public interface ISysOssService {
 
     // 预签名URL(支持模块名称和目录路径)
     PresignedUrlVo generatePresignedUrl(String fileName, String fileType, String moduleName, Long directoryId, String directoryPath);
-    SysOssVo confirmDirectUpload(String fileName, String fileKey, String fileUrl, String moduleName, Long directoryId, String directoryPath, Long fileSize);
+    SysOssVo confirmDirectUpload(String fileName, String fileKey, String moduleName, Long directoryId, String directoryPath, Long fileSize);
 
     // 文件查询
     SysOssVo getOssById(Long ossId);
@@ -210,7 +210,7 @@ public R<PresignedUrlVo> getPresignedUrl(@Validated @RequestBody PresignedUrlBo 
 4. 调用存储客户端生成预签名URL
 5. 返回预签名信息(包含presignedUrl、fileKey、fileUrl等)
 6. 客户端使用预签名URL直接上传到存储服务
-7. 上传完成后调用confirmDirectUpload接口确认并保存记录
+7. 上传完成后调用confirmDirectUpload接口确认并保存记录（只接受发给当前用户的fileKey，24小时内有效，只能登记一次）
 
 ### 3.2 文件替换功能
 
@@ -319,8 +319,8 @@ public boolean moveOss(Long directoryId, List<Long> ossIds)
 - **权限**: `system:oss:upload`
 - **请求体**: ConfirmDirectUploadBo
   - `fileName`: String（必需，文件名）
-  - `fileKey`: String（必需，文件键）
-  - `fileUrl`: String（必需，文件URL）
+  - `fileKey`: String（必需，`getPresignedUrl` 返回的文件键，原样传回）
+  - `fileUrl`: String（可不传，访问地址由后端生成）
   - `moduleName`: String（可选，模块名称）
   - `directoryId`: Long（可选，目录ID）
   - `directoryPath`: String（可选，目录路径）
@@ -611,8 +611,7 @@ public class ConfirmDirectUploadBo {
     @NotBlank(message = "文件键不能为空")
     private String fileKey;       // 文件键
 
-    @NotBlank(message = "文件URL不能为空")
-    private String fileUrl;       // 文件URL
+    private String fileUrl;       // 文件URL（可不传，由后端生成）
 
     private String moduleName;    // 模块名称（可选）
     private Long directoryId;     // 目录ID（可选）

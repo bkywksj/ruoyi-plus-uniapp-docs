@@ -121,7 +121,10 @@
       "codesRemoved": 4
     },
     "changelog.html": {
-      "reason": "补 7.13 商城下单价格与库存以后端为准（升级说明与检查项）"
+      "reason": "补 7.13 商城下单价格与库存以后端为准（升级说明与检查项）；补 7.14 文件存储：换域名后删旧文件、直传确认核对归属"
+    },
+    "backend/modules/system/oss.html": {
+      "reason": "直传确认去掉 fileUrl 必填，补 fileKey 的归属与有效期说明"
     },
     "backend/modules/business/mall.html": {
       "reason": "商城示例改为后端计算价格、多规格传 skuId，库存说明改为付款后扣减"
