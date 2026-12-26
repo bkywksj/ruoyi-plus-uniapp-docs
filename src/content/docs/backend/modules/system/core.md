@@ -398,7 +398,7 @@ plus.ruoyi.system.core/
 - `registerPcUser()` - 注册PC端用户信息
 - `updateUser()` - 修改用户信息,包含角色和岗位更新
 - `assignUserRoles()` - 分配用户角色
-- `updateUserStatus()` - 修改用户状态(启用/停用)
+- `updateUserStatus()` - 修改用户状态(启用/停用)，停用后立即退出该用户的全部登录
 - `updateUserProfile()` - 修改用户基本信息
 - `updateUserAvatar()` - 修改用户头像
 - `updateUserNickNameAvatar()` - 更新用户昵称和头像

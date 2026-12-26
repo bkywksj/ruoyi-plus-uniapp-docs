@@ -1142,7 +1142,7 @@ public class WxMpTemplateService {
 langchain4j:
   enabled: true
   default-provider: deepseek
-  default-model: deepseek-chat
+  default-model: deepseek-flash
   timeout: 60s
   max-retries: 3
 
@@ -1150,7 +1150,7 @@ langchain4j:
   deepseek:
     api-key: ${DEEPSEEK_API_KEY:your-api-key}
     base-url: https://api.deepseek.com
-    model-name: deepseek-chat
+    model-name: deepseek-flash
     temperature: 0.7
     top-p: 1.0
     max-tokens: 2048
@@ -1165,7 +1165,7 @@ langchain4j:
   # Claude配置
   claude:
     api-key: ${CLAUDE_API_KEY:your-api-key}
-    model-name: claude-3-opus-20240229
+    model-name: claude-opus-5-6
     enabled: false
 
   # OpenAI配置
@@ -1247,6 +1247,7 @@ public class AiChatService {
     public AiChatResponse chatWithHistory(String sessionId, String message) {
         return chatService.chat(new ChatRequest()
             .setSessionId(sessionId)
+            .setOwnerId(LoginHelper.getUserId())  // 历史按用户分开保存
             .setMessage(message)
             .setMode(ChatMode.CONTINUOUS));
     }
@@ -1264,7 +1265,7 @@ public class AiChatService {
      * 清除会话记忆
      */
     public void clearHistory(String sessionId) {
-        chatService.clearSession(sessionId);
+        chatService.clearSession(sessionId, LoginHelper.getUserId());
     }
 }
 ```

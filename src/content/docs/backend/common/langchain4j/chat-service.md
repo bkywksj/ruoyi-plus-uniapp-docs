@@ -260,7 +260,7 @@ String response4 = continuousChat(sessionId, "我的信息是什么？");
 
 **工作原理:**
 
-1. `ChatMemoryManager` 根据 `sessionId` 获取或创建会话内存
+1. `ChatMemoryManager` 根据用户 ID 和 `sessionId` 获取或创建会话内存
 2. 如果是新会话且有系统提示词，先添加系统消息
 3. 添加用户消息到会话内存
 4. 调用模型生成响应时传入完整的消息历史
@@ -405,7 +405,7 @@ private AiChatResponse handleSingleChat(ChatModel chatModel,
 
 // 多轮对话 - 仅在新会话时添加系统提示词
 private AiChatResponse handleContinuousChat(...) {
-    var memory = memoryManager.getOrCreateMemory(sessionId);
+    var memory = memoryManager.getOrCreateMemory(memoryId);
 
     // 只有在会话为空时才添加系统提示词
     if (memory.messages().isEmpty() && StrUtil.isNotBlank(request.getSystemPrompt())) {
@@ -454,16 +454,22 @@ ChatRequest codeRequest = new ChatRequest()
 
 ### 会话管理
 
+会话 ID 由前端传来，只凭它无法判断是谁的会话。历史按「用户 ID:会话 ID」保存，提问、查看、清空时都要带上当前登录用户的 ID，这样传别人的会话 ID，只会找到自己名下的空会话。
+
 ```java
-// 获取会话历史
-List<ChatMessage> history = chatService.getSessionMessages(sessionId);
+Long userId = LoginHelper.getUserId();
 
-// 清除会话
-chatService.clearSession(sessionId);
+// 提问
+chatService.chat(request.setOwnerId(userId));
 
-// 获取所有活跃会话（需要扩展实现）
-List<String> sessions = chatService.getActiveSessions();
+// 查看历史、清空会话，用户 ID 要和提问时一致
+List<ChatMessage> history = chatService.getSessionMessages(sessionId, userId);
+chatService.clearSession(sessionId, userId);
 ```
+
+- `ownerId` 加了 `@JsonIgnore`，前端传来的值不会被采用，只能由后端设置
+- 框架自带的 `AiChatController` 和 WebSocket 处理器已经设置好，自己写的接口要记得设置
+- 定时任务这类没有登录用户的场景可以不设置，查看和清空时用不带用户 ID 的方法
 
 ### 知识库 ID 配置（RAG 模式）
 
@@ -492,22 +498,7 @@ public String ragChat(String question, List<Long> knowledgeBaseIds) {
 
 ### 额外参数传递
 
-```java
-public String chatWithExtraParams(String message) {
-    Map<String, Object> extraParams = new HashMap<>();
-    extraParams.put("topP", 0.9);
-    extraParams.put("frequencyPenalty", 0.5);
-    extraParams.put("presencePenalty", 0.5);
-
-    ChatRequest request = new ChatRequest()
-        .setProvider("deepseek")
-        .setMessage(message)
-        .setMode(ChatMode.SINGLE)
-        .setExtraParams(extraParams);
-
-    return chatService.chat(request).getContent();
-}
-```
+`ChatRequest` 里的 `extraParams` 供自己扩展时使用，框架不会把它发给模型。调整生成效果请用 `temperature` 和 `maxTokens`，`top-p` 在配置文件里设置。
 
 ## 核心实现
 
@@ -523,6 +514,8 @@ public AiChatResponse chat(ChatRequest request) {
     try {
         // 1. 获取或生成会话ID
         String sessionId = getOrGenerateSessionId(request);
+        // 历史按「用户 ID:会话 ID」保存
+        String memoryId = memoryId(sessionId, request.getOwnerId());
 
         // 2. 获取模型提供商
         String provider = StrUtil.isNotBlank(request.getProvider())
@@ -540,9 +533,9 @@ public AiChatResponse chat(ChatRequest request) {
         // 4. 根据对话模式处理
         AiChatResponse response = switch (request.getMode()) {
             case SINGLE -> handleSingleChat(chatModel, request);
-            case CONTINUOUS -> handleContinuousChat(chatModel, request, sessionId);
-            case RAG -> handleRagChat(chatModel, request, sessionId);
-            case FUNCTION -> handleFunctionChat(chatModel, request, sessionId);
+            case CONTINUOUS -> handleContinuousChat(chatModel, request, memoryId);
+            case RAG -> handleRagChat(chatModel, request, memoryId);
+            case FUNCTION -> handleFunctionChat(chatModel, request, memoryId);
         };
 
         // 5. 设置响应信息
@@ -571,6 +564,8 @@ public void streamChat(ChatRequest request, Consumer<AiChatResponse> responseCon
     try {
         // 1. 获取或生成会话ID
         String sessionId = getOrGenerateSessionId(request);
+        // 历史按「用户 ID:会话 ID」保存
+        String memoryId = memoryId(sessionId, request.getOwnerId());
 
         // 2. 获取模型提供商
         String provider = StrUtil.isNotBlank(request.getProvider())
@@ -589,10 +584,10 @@ public void streamChat(ChatRequest request, Consumer<AiChatResponse> responseCon
         switch (request.getMode()) {
             case SINGLE -> handleSingleStreamChat(streamingModel, request, responseConsumer);
             case CONTINUOUS -> handleContinuousStreamChat(streamingModel, request,
-                                                          sessionId, responseConsumer);
-            case RAG -> handleRagStreamChat(streamingModel, request, sessionId, responseConsumer);
+                                                          memoryId, responseConsumer);
+            case RAG -> handleRagStreamChat(streamingModel, request, memoryId, responseConsumer);
             case FUNCTION -> handleFunctionStreamChat(streamingModel, request,
-                                                      sessionId, responseConsumer);
+                                                      memoryId, responseConsumer);
         }
 
     } catch (Exception e) {
@@ -614,11 +609,11 @@ public void streamChat(ChatRequest request, Consumer<AiChatResponse> responseCon
 private void handleContinuousStreamChat(
     StreamingChatModel streamingModel,
     ChatRequest request,
-    String sessionId,
+    String memoryId,
     Consumer<AiChatResponse> responseConsumer) {
 
     // 获取会话内存
-    var memory = memoryManager.getOrCreateMemory(sessionId);
+    var memory = memoryManager.getOrCreateMemory(memoryId);
 
     // 添加系统提示词（仅新会话）
     if (memory.messages().isEmpty() && StrUtil.isNotBlank(request.getSystemPrompt())) {
@@ -681,99 +676,45 @@ private AiChatResponse buildResponse(ChatResponse response) {
 
 ### ChatMemoryManager 实现
 
-ChatMemoryManager 负责管理所有会话的记忆，支持内存和 Redis 两种存储方式。
+`ChatMemoryManager` 负责读写会话历史，支持 Redis 和内存两种存储方式。Redis 模式下每次都直接读写 Redis，本机不保留会话对象，所以应用重启、请求换到另一台机器后，历史都能接上，清空会话也对所有机器生效。
 
 ```java
-/**
- * 对话内存管理器
- * 负责管理会话的消息历史
- */
-@Slf4j
-public class ChatMemoryManager {
+public ChatMemory getOrCreateMemory(String sessionId) {
+    String id = sessionId == null ? generateSessionId() : sessionId;
+    int maxMessages = properties.getChat().getHistorySize();
 
-    private final LangChain4jProperties properties;
-    private final RedisChatStore redisChatStore;
-
-    /**
-     * 内存缓存 - 用于快速访问
-     */
-    private final Map<String, ChatMemory> memoryCache = new ConcurrentHashMap<>();
-
-    /**
-     * 获取或创建会话内存
-     */
-    public ChatMemory getOrCreateMemory(String sessionId) {
-        if (sessionId == null) {
-            sessionId = generateSessionId();
-        }
-        return memoryCache.computeIfAbsent(sessionId, this::createMemory);
+    if (useRedis()) {
+        return MessageWindowChatMemory.builder()
+            .id(id)
+            .maxMessages(maxMessages)
+            .chatMemoryStore(redisChatStore)
+            .build();
     }
 
-    /**
-     * 创建新的会话内存
-     */
-    private ChatMemory createMemory(String sessionId) {
-        int maxMessages = properties.getChat().getHistorySize();
-
-        if ("redis".equalsIgnoreCase(properties.getChat().getMemoryStoreType())) {
-            log.debug("Creating Redis-backed chat memory for session: {}", sessionId);
-            return MessageWindowChatMemory.builder()
-                .id(sessionId)
-                .maxMessages(maxMessages)
-                .chatMemoryStore(redisChatStore)
-                .build();
-        } else {
-            log.debug("Creating in-memory chat memory for session: {}", sessionId);
-            return MessageWindowChatMemory.withMaxMessages(maxMessages);
-        }
-    }
-
-    /**
-     * 获取会话消息历史
-     */
-    public List<ChatMessage> getMessages(String sessionId) {
-        ChatMemory memory = memoryCache.get(sessionId);
-        if (memory == null) {
-            return List.of();
-        }
-        return memory.messages();
-    }
-
-    /**
-     * 清除会话内存
-     */
-    public void clearMemory(String sessionId) {
-        ChatMemory memory = memoryCache.remove(sessionId);
-        if (memory != null) {
-            memory.clear();
-            log.info("Cleared memory for session: {}", sessionId);
-        }
-    }
-
-    /**
-     * 清除所有会话内存
-     */
-    public void clearAllMemories() {
-        memoryCache.values().forEach(ChatMemory::clear);
-        memoryCache.clear();
-        log.info("Cleared all chat memories");
-    }
-
-    /**
-     * 生成会话ID
-     */
-    public String generateSessionId() {
-        return IdUtil.fastSimpleUUID();
-    }
-
-    /**
-     * 获取活跃会话数量
-     */
-    public int getActiveSessionCount() {
-        return memoryCache.size();
-    }
+    removeExpiredSessions();
+    return localSessions.compute(id, (key, old) -> new LocalSession(
+        old == null ? MessageWindowChatMemory.withMaxMessages(maxMessages) : old.memory(),
+        System.currentTimeMillis())).memory();
 }
 ```
+
+> 参考: ruoyi-common/ruoyi-common-langchain4j/src/main/java/plus/ruoyi/common/langchain4j/core/chat/ChatMemoryManager.java
+
+| 方法 | 说明 |
+|------|------|
+| `getOrCreateMemory` | 获取会话历史，没有就新建 |
+| `getMessages` | 查看会话历史 |
+| `clearMemory` | 清空一个会话 |
+| `clearAllMemories` | 清空全部会话 |
+| `beginAnswer` / `endAnswer` | 标记会话开始回答、结束回答 |
+| `removeExpiredSessions` | 清理内存模式的过期会话，每次使用时自动执行，不用另写定时任务 |
+| `getActiveSessionCount` | 当前会话数量 |
+
+**同一个会话一次只答一个问题**
+
+历史是整份读出、整份写回的，同一个会话同时回答两个问题会互相覆盖。所以除了单轮模式，同一个会话一次只回答一个问题，上一个问题还没答完时再提问，会返回「上一个问题还在回答，请稍后再问」。不同会话互不影响。
+
+回答完成或出错后会自动释放。应用在回答中途重启时，最多 5 分钟后自动释放。
 
 ### 存储方式对比
 
@@ -805,142 +746,57 @@ public class ChatMemoryManager {
 
 ### RedisChatStore 核心实现
 
+`RedisChatStore` 实现 langchain4j 的 `ChatMemoryStore` 接口，把消息存成 Redis 列表，每次读写都会重新计算有效期：
+
 ```java
-/**
- * Redis聊天存储实现
- * 将聊天消息持久化到Redis
- */
-@Slf4j
-public class RedisChatStore implements ChatMemoryStore {
+@Override
+public void updateMessages(Object memoryId, List<ChatMessage> messages) {
+    String key = buildKey(memoryId);
 
-    private final LangChain4jProperties properties;
-    private static final String CHAT_MEMORY_KEY_PREFIX = "langchain4j:chat:";
-
-    @Override
-    public List<ChatMessage> getMessages(Object memoryId) {
-        String key = buildKey(memoryId);
-
-        try {
-            List<String> jsonMessages = RedisUtils.getCacheList(key);
-
-            if (CollUtil.isEmpty(jsonMessages)) {
-                return new ArrayList<>();
-            }
-
-            // 刷新过期时间（滑动窗口）
-            refreshExpiration(key);
-
-            return jsonMessages.stream()
-                    .map(ChatMessageDeserializer::messageFromJson)
-                    .toList();
-
-        } catch (Exception e) {
-            log.error("获取会话消息失败，会话ID: {}", memoryId, e);
-            return new ArrayList<>();
-        }
-    }
-
-    @Override
-    public void updateMessages(Object memoryId, List<ChatMessage> messages) {
-        String key = buildKey(memoryId);
-
-        try {
-            List<String> jsonMessages = messages.stream()
-                    .map(ChatMessageSerializer::messageToJson)
-                    .toList();
-
-            // 使用RedisUtils设置缓存并指定过期时间
-            Duration duration = Duration.ofMinutes(properties.getChat().getSessionTimeout());
-            RedisUtils.setCacheList(key, jsonMessages, duration);
-
-            log.debug("更新会话消息成功，会话ID: {}，消息数量: {}", memoryId, messages.size());
-
-        } catch (Exception e) {
-            log.error("更新会话消息失败，会话ID: {}", memoryId, e);
-        }
-    }
-
-    @Override
-    public void deleteMessages(Object memoryId) {
-        String key = buildKey(memoryId);
-
-        try {
-            RedisUtils.deleteObject(key);
-            log.debug("删除会话消息成功，会话ID: {}", memoryId);
-        } catch (Exception e) {
-            log.error("删除会话消息失败，会话ID: {}", memoryId, e);
-        }
-    }
-
-    /**
-     * 获取所有会话ID
-     */
-    public List<String> getAllSessionIds() {
-        Collection<String> keys = RedisUtils.keys(CHAT_MEMORY_KEY_PREFIX + "*");
-        if (CollUtil.isEmpty(keys)) {
-            return List.of();
-        }
-
-        return keys.stream()
-                .map(key -> key.replace(CHAT_MEMORY_KEY_PREFIX, ""))
+    try {
+        List<String> jsonMessages = messages.stream()
+                .map(ChatMessageSerializer::messageToJson)
                 .toList();
-    }
 
-    /**
-     * 清空所有会话
-     */
-    public void clearAll() {
-        RedisUtils.deleteKeys(CHAT_MEMORY_KEY_PREFIX + "*");
-        log.info("已清空Redis中的所有聊天会话");
-    }
+        // 传入的是完整消息列表，必须整体替换；setCacheList 是追加，要先删除
+        RedisUtils.deleteObject(key);
+        if (CollUtil.isEmpty(jsonMessages)) {
+            return;
+        }
+        Duration duration = Duration.ofMinutes(properties.getChat().getSessionTimeout());
+        RedisUtils.setCacheList(key, jsonMessages, duration);
 
-    private String buildKey(Object memoryId) {
-        return CHAT_MEMORY_KEY_PREFIX + memoryId;
-    }
-
-    private void refreshExpiration(String key) {
-        long timeoutMinutes = properties.getChat().getSessionTimeout();
-        RedisUtils.expire(key, Duration.ofMinutes(timeoutMinutes));
+    } catch (Exception e) {
+        log.error("更新会话消息失败，会话ID: {}", memoryId, e);
+        throw ServiceException.of("会话记录保存失败，请稍后再试");
     }
 }
 ```
 
+> 参考: ruoyi-common/ruoyi-common-langchain4j/src/main/java/plus/ruoyi/common/langchain4j/store/redis/RedisChatStore.java
+
+读写失败时会抛出异常，本次提问返回错误，不会当成没有历史继续回答，否则原来的历史会被这次的提问覆盖。只有一种情况例外：回答已经生成、保存回复时失败，这时照常返回回答，只记录日志。
+
+消息的转换使用 langchain4j 自带的 `ChatMessageSerializer` 和 `ChatMessageDeserializer`。
+
 ### Redis 数据结构
 
+| 项目 | 内容 |
+|------|------|
+| Key | `langchain4j:chat:{用户 ID}:{会话 ID}`，没有设置用户 ID 时为 `langchain4j:chat::{会话 ID}` |
+| 类型 | List，一条消息一个元素 |
+| 有效期 | `session-timeout`，默认 30 分钟，每次读写重新计算 |
+| 「正在回答」标记 | `langchain4j:chat-answering:{用户 ID}:{会话 ID}`，有效期 5 分钟 |
+
+历史里只保存用户原话和 AI 的最终回复。RAG 查到的资料只随本轮请求发送，不进历史。
+
 ```text
-┌─────────────────────────────────────────────────────────────────┐
-│                    Redis 存储结构示例                           │
-├─────────────────────────────────────────────────────────────────┤
-│                                                                 │
-│  Key: langchain4j:chat:session-abc123                           │
-│  Type: List                                                     │
-│  TTL: 30 分钟（滑动窗口）                                        │
-│                                                                 │
-│  Value:                                                         │
-│  [                                                              │
-│    {                                                            │
-│      "type": "SYSTEM",                                          │
-│      "text": "你是一个专业的技术顾问..."                         │
-│    },                                                           │
-│    {                                                            │
-│      "type": "USER",                                            │
-│      "text": "什么是 Spring Boot?"                              │
-│    },                                                           │
-│    {                                                            │
-│      "type": "AI",                                              │
-│      "text": "Spring Boot 是一个开源的 Java 框架..."            │
-│    },                                                           │
-│    {                                                            │
-│      "type": "USER",                                            │
-│      "text": "它有什么优势?"                                    │
-│    },                                                           │
-│    {                                                            │
-│      "type": "AI",                                              │
-│      "text": "Spring Boot 的主要优势包括..."                    │
-│    }                                                            │
-│  ]                                                              │
-│                                                                 │
-└─────────────────────────────────────────────────────────────────┘
+langchain4j:chat:1:session-abc123
+  1) 系统提示词：你是一个专业的技术顾问...
+  2) 用户：什么是 Spring Boot?
+  3) AI：Spring Boot 是一个开源的 Java 框架...
+  4) 用户：它有什么优势?
+  5) AI：Spring Boot 的主要优势包括...
 ```
 
 ## 流式响应处理
@@ -1103,7 +959,7 @@ public class ChatRequest implements Serializable {
     private String provider;
 
     /**
-     * 模型名称 - 如 deepseek-chat
+     * 模型名称 - 如 deepseek-flash
      */
     private String modelName;
 
@@ -1479,7 +1335,7 @@ langchain4j:
 |------|------|--------|------|
 | `stream-enabled` | Boolean | `true` | 是否启用流式 |
 | `history-size` | Integer | `10` | 保留历史消息数 |
-| `session-timeout` | Integer | `30` | 会话超时(分钟) |
+| `session-timeout` | Integer | `30` | 会话超时(分钟)，每次提问或查看都会重新计算 |
 | `memory-enabled` | Boolean | `true` | 是否启用记忆 |
 | `memory-store-type` | String | `redis` | 存储类型 |
 
@@ -1565,13 +1421,7 @@ chat:
 
 ### 5. 定期清理过期会话
 
-```java
-@Scheduled(cron = "0 0 * * * ?")  // 每小时执行
-public void cleanExpiredSessions() {
-    chatMemoryManager.removeExpiredSessions();
-    log.info("已清理过期会话");
-}
-```
+过期会话会自动清理，不用另写定时任务：Redis 模式由有效期处理，内存模式在每次使用时清理。会话多久不用就过期，由 `session-timeout` 决定。
 
 ### 6. 设计合理的系统提示词
 
@@ -1594,15 +1444,12 @@ String badPrompt = "你是助手";  // 太简单
 
 ### 7. 合理使用会话 ID
 
+会话 ID 只用来区分同一个用户的不同会话，用随机值即可，不需要把用户 ID 拼进去。属于哪个用户由 `ownerId` 决定：
+
 ```java
-// ✅ 好的会话ID设计
-String sessionId = "user:" + userId + ":chat:" + chatType;
-
-// 或使用业务维度
-String sessionId = "order:" + orderId + ":support";
-
-// ❌ 差的会话ID
-String sessionId = UUID.randomUUID().toString();  // 无法追踪
+ChatRequest request = new ChatRequest()
+    .setSessionId(sessionId)                 // 前端传来的会话 ID
+    .setOwnerId(LoginHelper.getUserId());    // 从登录信息里取
 ```
 
 ### 8. Token 使用监控
@@ -1668,29 +1515,14 @@ chatService.streamChat(request, response -> {
 
 ### 4. Redis 连接失败怎么办
 
-**切换到内存存储：**
+会话历史读不出来时，本次提问会返回「会话记录读取失败，请稍后再试」，不会当成没有历史继续回答。Redis 恢复后，没有过期的历史还在。
+
+本地开发没有 Redis 时，可以改用内存存储，重启后历史会丢失，多台机器之间也不共享：
 
 ```yaml
-chat:
-  memory-store-type: memory  # 使用内存（仅开发环境）
-```
-
-**或添加降级逻辑：**
-
-```java
-@Component
-public class ChatMemoryFallback {
-
-    public ChatMemory createMemoryWithFallback(String sessionId) {
-        try {
-            // 尝试使用 Redis
-            return createRedisMemory(sessionId);
-        } catch (Exception e) {
-            log.warn("Redis不可用，降级到内存存储");
-            return createInMemoryStorage(sessionId);
-        }
-    }
-}
+langchain4j:
+  chat:
+    memory-store-type: memory
 ```
 
 ### 5. 对话上下文过长导致错误
@@ -1708,10 +1540,8 @@ chat:
 ```
 
 ```java
-// 或手动清理历史
-if (chatService.getSessionMessages(sessionId).size() > 20) {
-    chatService.clearSession(sessionId);
-}
+// 或清空这个会话，重新开始
+chatService.clearSession(sessionId, LoginHelper.getUserId());
 ```
 
 ### 6. 流式响应卡顿或延迟
@@ -1736,15 +1566,13 @@ CompletableFuture.runAsync(() -> {
 ### 7. 会话 ID 冲突
 
 **问题原因:**
-- 不同用户使用相同会话 ID
-- 会话 ID 生成规则不当
+- 不同用户用了相同的会话 ID，又没有设置 `ownerId`
 
 **解决方案:**
 
 ```java
-// 使用复合会话 ID
-String sessionId = String.format("tenant:%s:user:%s:chat:%s",
-    tenantId, userId, chatType);
+// 设置后，即使会话 ID 相同，历史也分开保存
+request.setOwnerId(LoginHelper.getUserId());
 ```
 
 ### 8. Token 统计不准确

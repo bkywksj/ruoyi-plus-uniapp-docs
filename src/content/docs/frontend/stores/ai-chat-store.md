@@ -63,7 +63,7 @@ const handleCreateSession = () => {
   aiChatStore.createSession({
     title: '新对话',
     provider: 'deepseek',
-    modelName: 'deepseek-chat'
+    modelName: 'deepseek-flash'
   })
 }
 
@@ -233,7 +233,7 @@ aiChatStore.sendMessage('你好，请介绍一下自己', {
   provider: 'deepseek',
 
   // 模型名称
-  modelName: 'deepseek-chat',
+  modelName: 'deepseek-flash',
 
   // 系统提示词
   systemPrompt: '你是一个专业的技术顾问',
@@ -335,7 +335,7 @@ function createSession(options?: {
 |------|------|------|
 | options.title | `string` | 会话标题，默认为 "新对话 + 时间" |
 | options.provider | `string` | 模型提供商，默认 `'deepseek'` |
-| options.modelName | `string` | 模型名称，默认 `'deepseek-chat'` |
+| options.modelName | `string` | 模型名称，默认 `'deepseek-flash'` |
 
 **返回值：** 新创建的会话 ID
 

@@ -949,12 +949,30 @@ if (StringUtils.isNotBlank(apiInfo.getWhiteIps())) {
 统计更新采用异步方式，不影响接口响应性能:
 
 ```java
-@Async
-public void recordCall(String appKey) {
-    openApiMapper.incrementCallCount(appKey);
-    openApiMapper.updateLastCallTime(appKey, new Date());
+public boolean increaseCallCount(String appKey) {
+    return lambdaUpdate()
+        .setSql("call_count = COALESCE(call_count, 0) + 1")
+        .set(SysApiKey::getLastCallTime, new Date())
+        .eq(SysApiKey::getAppKey, appKey)
+        .update() > 0;
 }
 ```
+
+> 参考: ruoyi-modules/ruoyi-system/src/main/java/plus/ruoyi/system/openapi/dao/impl/SysApiKeyDaoImpl.java
+
+只更新调用次数和最后调用时间两列，不会盖掉后台同时做的修改。
+
+### 修改后何时生效
+
+密钥第一次调用时，会用关联的用户登录，后续调用复用这次登录。下面这些操作会退出它的登录，下次调用按最新的信息重新登录：
+
+| 操作 | 效果 |
+|------|------|
+| 修改密钥，如更换关联用户 | 立即按新的用户执行 |
+| 删除密钥 | 立即不能再调用 |
+| 停用或删除关联的用户 | 立即不能再调用 |
+
+MCP Server 的密钥认证和开放接口共用同一套登录，规则相同。
 
 ## 自动配置
 

@@ -84,14 +84,14 @@ langchain4j:
   default-provider: deepseek
 
   # 默认模型名称
-  default-model: deepseek-chat
+  default-model: deepseek-flash
 
   # DeepSeek 配置
   deepseek:
     enabled: true
     api-key: sk-你的API密钥
     base-url: https://api.deepseek.com
-    model-name: deepseek-chat
+    model-name: deepseek-flash
     temperature: 0.7
     max-tokens: 4096
 ```
@@ -109,7 +109,7 @@ langchain4j:
   default-provider: deepseek
 
   # 默认模型名称
-  default-model: deepseek-chat
+  default-model: deepseek-flash
 
   # 请求超时时间
   timeout: 60s
@@ -122,7 +122,7 @@ langchain4j:
     enabled: true
     api-key: ${LANGCHAIN4J_DEEPSEEK_API_KEY:sk-your-key}
     base-url: https://api.deepseek.com
-    model-name: deepseek-chat
+    model-name: deepseek-flash
     temperature: 0.7
     top-p: 1.0
     max-tokens: 4096
@@ -213,7 +213,7 @@ langchain4j:
 |------|------|--------|------|
 | `enabled` | Boolean | `true` | 是否启用 LangChain4j 模块 |
 | `default-provider` | String | `deepseek` | 默认模型提供商 |
-| `default-model` | String | `deepseek-chat` | 默认模型名称 |
+| `default-model` | String | `deepseek-flash` | 默认模型名称 |
 | `timeout` | Duration | `60s` | 请求超时时间 |
 | `max-retries` | Integer | `3` | 最大重试次数 |
 
@@ -225,8 +225,8 @@ langchain4j:
 | `api-key` | String | - | API 密钥 |
 | `base-url` | String | - | API 基础地址 |
 | `model-name` | String | - | 模型名称 |
-| `temperature` | Double | `0.7` | 温度参数（0-2），越高越随机 |
-| `top-p` | Double | `1.0` | Top P 参数（0-1） |
+| `temperature` | Double | `0.7` | 温度参数（0-2），越高越随机；Claude 4.7 及以后、OpenAI 推理模型不接受，框架不会发送 |
+| `top-p` | Double | `1.0` | Top P 参数（0-1）；不发送给 Claude 和 OpenAI 推理模型 |
 | `max-tokens` | Integer | `2048` | 最大生成 Token 数 |
 
 #### 对话配置
@@ -249,7 +249,7 @@ langchain4j:
 ========================================
 LangChain4j 模块初始化完成
 默认提供商: deepseek
-默认模型: deepseek-chat
+默认模型: deepseek-flash
 对话记忆功能: 已启用
 对话存储类型: redis
 RAG功能: 已禁用
@@ -513,7 +513,7 @@ public R<String> createSession() {
  */
 @GetMapping("/session/history")
 public R<List<ChatMessage>> getHistory(@RequestParam String sessionId) {
-    var messages = chatService.getSessionMessages(sessionId);
+    var messages = chatService.getSessionMessages(sessionId, LoginHelper.getUserId());
 
     // 转换为业务对象
     List<ChatMessage> history = messages.stream()
@@ -536,10 +536,35 @@ public R<List<ChatMessage>> getHistory(@RequestParam String sessionId) {
  */
 @DeleteMapping("/session/clear")
 public R<Void> clearSession(@RequestParam String sessionId) {
-    chatService.clearSession(sessionId);
+    chatService.clearSession(sessionId, LoginHelper.getUserId());
     return R.ok();
 }
 ```
+
+### 会话按用户隔离
+
+会话 ID 由前端传来，只凭它无法判断是谁的会话。历史按「用户 ID:会话 ID」保存，提问、查看、清空时都要带上当前登录用户的 ID，这样传别人的会话 ID，只会找到自己名下的空会话。
+
+```java
+Long userId = LoginHelper.getUserId();
+
+// 提问
+chatService.chat(request.setOwnerId(userId));
+
+// 查看历史、清空会话，用户 ID 要和提问时一致
+List<ChatMessage> history = chatService.getSessionMessages(sessionId, userId);
+chatService.clearSession(sessionId, userId);
+```
+
+- `ownerId` 加了 `@JsonIgnore`，前端传来的值不会被采用，只能由后端设置
+- 框架自带的 `AiChatController` 和 WebSocket 处理器已经设置好，自己写的接口要记得设置
+- 定时任务这类没有登录用户的场景可以不设置，查看和清空时用不带用户 ID 的方法
+
+### 同一个会话一次只答一个问题
+
+历史是整份读出、整份写回的，同一个会话同时回答两个问题会互相覆盖。所以除了单轮模式，同一个会话一次只回答一个问题，上一个问题还没答完时再提问，会返回「上一个问题还在回答，请稍后再问」。不同会话互不影响。
+
+回答完成或出错后会自动释放。应用在回答中途重启时，最多 5 分钟后自动释放。
 
 ## 响应对象说明
 
@@ -587,7 +612,7 @@ public class TokenUsage {
 
 ```yaml
 deepseek:
-  api-key: sk-618bfe88c5bc444aa447b42ba827b452  # ❌ 不安全
+  api-key: sk-xxxxxxxx  # ❌ 不安全
 ```
 
 **推荐：** 使用环境变量

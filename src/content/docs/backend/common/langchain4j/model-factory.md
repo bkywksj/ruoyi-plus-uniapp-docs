@@ -96,9 +96,9 @@ ModelFactory 支持五种主流 AI 模型提供商，每种都有其特点和适
 
 | 提供商 | 代码 | 默认模型 | 默认API地址 | 特点 |
 |-------|------|---------|-------------|------|
-| DeepSeek | `deepseek` | `deepseek-chat` | `https://api.deepseek.com` | 性价比高，中文优化 |
+| DeepSeek | `deepseek` | `deepseek-flash` | `https://api.deepseek.com` | 性价比高，中文优化 |
 | 通义千问 | `qianwen` | `qwen-turbo` | `https://dashscope.aliyuncs.com/api/v1` | 阿里云原生，稳定可靠 |
-| Claude | `claude` | `claude-3-5-sonnet-20241022` | `https://api.anthropic.com` | 推理能力强，对话自然 |
+| Claude | `claude` | `claude-sonnet-5-6` | `https://api.anthropic.com/v1` | 推理能力强，对话自然 |
 | OpenAI | `openai` | `gpt-4o-mini` | `https://api.openai.com/v1` | 生态成熟，功能丰富 |
 | Ollama | `ollama` | `llama3.2` | `http://localhost:11434` | 本地部署，隐私安全 |
 
@@ -107,13 +107,11 @@ ModelFactory 支持五种主流 AI 模型提供商，每种都有其特点和适
 DeepSeek 是国产大模型，以高性价比著称，特别适合中文场景。ModelFactory 使用 OpenAI 兼容 API 与 DeepSeek 通信，因为 DeepSeek 提供了与 OpenAI 兼容的接口。
 
 **支持的模型:**
-- `deepseek-chat` - 通用对话模型
-- `deepseek-coder` - 代码生成专用模型
+- `deepseek-flash` - 默认模型，对话和深度思考都用它
 
 **特点:**
-- 价格低廉，仅为 GPT-4 的 1/100
 - 中文理解和生成能力出色
-- 代码生成能力强（使用 deepseek-coder）
+- 默认就会思考，`enable-thinking: false` 时框架会明确告诉它不要思考
 - OpenAI 兼容接口，迁移成本低
 
 ```java
@@ -126,18 +124,20 @@ private ChatModel createDeepSeekChatModel(String modelName, ThinkingOptions thin
     OpenAiChatModel.OpenAiChatModelBuilder builder = OpenAiChatModel.builder()
             .apiKey(config.getApiKey())
             .baseUrl(getBaseUrl(config, ModelProvider.DEEPSEEK))
-            .modelName(getModelName(modelName, config, "deepseek-chat"))
+            .modelName(getModelName(modelName, config, "deepseek-flash"))
             .temperature(config.getTemperature())
             .topP(config.getTopP())
             .maxTokens(config.getMaxTokens())
+            .customParameters(deepSeekThinking(config))   // thinking.type = enabled / disabled
             .timeout(properties.getTimeout())
             .maxRetries(properties.getMaxRetries())
             .logRequests(log.isDebugEnabled())
             .logResponses(log.isDebugEnabled());
 
-    // 启用深度思考：自动解析 reasoning_content 字段
     if (Boolean.TRUE.equals(config.getEnableThinking())) {
-        builder.returnThinking(Boolean.TRUE.equals(config.getReturnThinking()));
+        // 调用过工具后，后续请求必须带上之前的思考内容，所以总是取回并回传；
+        // return-thinking=false 时由 ChatService 去掉，不推给前端
+        builder.returnThinking(true).sendThinking(true);
     }
 
     return builder.build();
@@ -186,39 +186,56 @@ private ChatModel createQianWenChatModel(String modelName, ThinkingOptions think
 Claude 是 Anthropic 公司推出的 AI 助手，以安全性和推理能力著称。使用专用的 Anthropic SDK 进行调用。
 
 **支持的模型:**
-- `claude-3-5-sonnet-20241022` - 最新的 Sonnet 模型，性能均衡
-- `claude-3-opus-20240229` - 最强推理能力
-- `claude-3-haiku-20240307` - 快速响应，成本最低
+- `claude-sonnet-5-6` - 性能均衡，默认模型
+- `claude-opus-5-6` - 适合复杂推理
+- `claude-haiku-5-5` - 快速响应，成本低
 
 **特点:**
 - 强大的推理和分析能力
 - 对话风格自然
 - 安全性设计优先
-- 支持超长上下文（200K tokens）
 
 ```java
 // Claude 模型创建实现（LangChain4j 1.14.1）
 private ChatModel createClaudeChatModel(String modelName, ThinkingOptions thinking, GenerationOptions generation) {
     ModelConfig config = effectiveConfig(properties.getClaude(), thinking, generation);
     validateConfig(config, "Claude");
+    String model = getModelName(modelName, config, "claude-sonnet-5-6");
+    ClaudeOptions options = claudeOptions(model, config);   // 按模型版本决定发哪些参数
 
-    AnthropicChatModel.AnthropicChatModelBuilder builder = AnthropicChatModel.builder()
+    return AnthropicChatModel.builder()
             .apiKey(config.getApiKey())
             .baseUrl(getBaseUrl(config, ModelProvider.CLAUDE))
-            .modelName(getModelName(modelName, config, "claude-3-5-sonnet-20241022"))
-            .temperature(claudeTemperature(config))  // Claude 的上限是 1，超出按 1 处理
-            .topP(config.getTopP())
+            .modelName(model)
+            .temperature(options.temperature())
             .maxTokens(config.getMaxTokens())
+            .thinkingType(options.thinkingType())
+            .thinkingBudgetTokens(options.thinkingBudget())
+            .thinkingDisplay(options.thinkingDisplay())
+            .returnThinking(options.returnThinking())
+            .sendThinking(options.sendThinking())
+            .customParameters(options.customParameters())
             .timeout(properties.getTimeout())
             .maxRetries(properties.getMaxRetries())
             .logRequests(log.isDebugEnabled())
-            .logResponses(log.isDebugEnabled());
-
-    // Claude Extended Thinking：thinkingType + thinkingBudgetTokens 必填
-    applyClaudeThinking(builder, config);
-    return builder.build();
+            .logResponses(log.isDebugEnabled())
+            .build();
 }
 ```
+
+参数传错 Claude 会直接返回 400，所以框架按模型名里的版本决定发哪些：
+
+| 模型 | 温度 | 深度思考 |
+|------|------|----------|
+| 4.5 及更早 | 不思考时发送，上限为 1 | 按 `thinking-budget-tokens` 思考 |
+| 4.6 | 不思考时发送，上限为 1 | 由模型决定想多久，深浅用 `reasoning-effort` 调 |
+| 4.7、4.8 | 不发送 | 同上 |
+| Opus 5、Sonnet 5、Haiku 5.5 | 不发送 | 同上，默认就会思考，`enable-thinking: false` 时关闭 |
+| Opus 5.5、Sonnet 5.5 及更新 | 不发送 | 同上，不能关闭，`enable-thinking: false` 时只是不返回思考内容 |
+
+- `top-p` 不能和温度同时传，框架不会发送给 Claude
+- 地址要包含 `/v1`，如 `https://api.anthropic.com/v1`
+- 认不出版本的模型名按最新模型处理
 
 ### OpenAI
 
@@ -241,14 +258,18 @@ OpenAI 是 AI 领域的先驱，GPT 系列模型生态最为成熟，使用 Open
 private ChatModel createOpenAiChatModel(String modelName, ThinkingOptions thinking, GenerationOptions generation) {
     ModelConfig config = effectiveConfig(properties.getOpenai(), thinking, generation);
     validateConfig(config, "OpenAI");
+    String model = getModelName(modelName, config, "gpt-4o-mini");
+    // o 系列、gpt-5 及之后的模型（名字带 chat 的除外）
+    boolean reasoning = isOpenAiReasoningModel(model);
 
     OpenAiChatModel.OpenAiChatModelBuilder builder = OpenAiChatModel.builder()
             .apiKey(config.getApiKey())
             .baseUrl(getBaseUrl(config, ModelProvider.OPENAI))
-            .modelName(getModelName(modelName, config, "gpt-4o-mini"))
-            .temperature(config.getTemperature())
-            .topP(config.getTopP())
-            .maxTokens(config.getMaxTokens())
+            .modelName(model)
+            .temperature(reasoning ? null : config.getTemperature())
+            .topP(reasoning ? null : config.getTopP())
+            .maxTokens(reasoning ? null : config.getMaxTokens())
+            .maxCompletionTokens(reasoning ? config.getMaxTokens() : null)
             .timeout(properties.getTimeout())
             .maxRetries(properties.getMaxRetries())
             .logRequests(log.isDebugEnabled())
@@ -259,6 +280,8 @@ private ChatModel createOpenAiChatModel(String modelName, ThinkingOptions thinki
     return builder.build();
 }
 ```
+
+推理模型不接受温度和 `top-p`，长度限制用 `max_completion_tokens`，框架会自动切换，配置里仍然填 `max-tokens`。
 
 ### Ollama
 
@@ -337,8 +360,8 @@ String answer = response.aiMessage().text();
 #### 指定模型名称
 
 ```java
-// 使用 DeepSeek 的代码模型
-ChatModel codeModel = modelFactory.createChatModel("deepseek", "deepseek-coder");
+// 使用 Claude 写代码
+ChatModel codeModel = modelFactory.createChatModel("claude", "claude-sonnet-5-6");
 
 // 使用 OpenAI 的 GPT-4
 ChatModel gpt4Model = modelFactory.createChatModel("openai", "gpt-4-turbo");
@@ -470,7 +493,7 @@ langchain4j:
   default-provider: deepseek
 
   # 默认模型名称
-  default-model: deepseek-chat
+  default-model: deepseek-flash
 
   # 请求超时时间
   timeout: 60s
@@ -493,7 +516,7 @@ langchain4j:
     # API地址（可选，使用默认值）
     base-url: https://api.deepseek.com
     # 模型名称
-    model-name: deepseek-chat
+    model-name: deepseek-flash
     # 温度参数（0-2）
     temperature: 0.7
     # Top P 参数
@@ -522,11 +545,16 @@ langchain4j:
   claude:
     enabled: true
     api-key: ${LANGCHAIN4J_CLAUDE_API_KEY}
-    base-url: https://api.anthropic.com
-    model-name: claude-3-5-sonnet-20241022
+    # 地址要包含 /v1
+    base-url: https://api.anthropic.com/v1
+    model-name: claude-sonnet-5-6
+    # 只对 4.6 及更早的模型生效
     temperature: 0.7
-    top-p: 1.0
-    max-tokens: 4096
+    max-tokens: 16384
+    # Opus / Sonnet 5.5 起不能关闭思考，填 false 时只是不返回思考内容
+    enable-thinking: false
+    # 思考深浅：low | medium | high，4.6 起生效，不填用模型默认值
+    # reasoning-effort: medium
 ```
 
 #### OpenAI 配置
@@ -563,7 +591,7 @@ langchain4j:
 langchain4j:
   enabled: true
   default-provider: deepseek
-  default-model: deepseek-chat
+  default-model: deepseek-flash
   timeout: 60s
   max-retries: 3
 
@@ -571,7 +599,7 @@ langchain4j:
   deepseek:
     enabled: true
     api-key: ${LANGCHAIN4J_DEEPSEEK_API_KEY}
-    model-name: deepseek-chat
+    model-name: deepseek-flash
     temperature: 0.7
     max-tokens: 4096
 
@@ -595,9 +623,8 @@ langchain4j:
   claude:
     enabled: false
     api-key: ${LANGCHAIN4J_CLAUDE_API_KEY}
-    model-name: claude-3-5-sonnet-20241022
-    temperature: 0.7
-    max-tokens: 4096
+    model-name: claude-sonnet-5-6
+    max-tokens: 16384
 
   # Ollama - 本地部署
   ollama:
@@ -671,15 +698,15 @@ public class SmartAiService {
 
         switch (taskType) {
             case CODE_GENERATION:
-                // 代码生成使用 DeepSeek Coder
-                provider = "deepseek";
-                modelName = "deepseek-coder";
+                // 代码生成使用 Claude Sonnet
+                provider = "claude";
+                modelName = "claude-sonnet-5-6";
                 break;
 
             case COMPLEX_REASONING:
                 // 复杂推理使用 Claude
                 provider = "claude";
-                modelName = "claude-3-opus-20240229";
+                modelName = "claude-opus-5-6";
                 break;
 
             case QUICK_ANSWER:
@@ -1005,8 +1032,8 @@ public static class ModelConfig {
 
     // 1.14.1 新增：深度思考相关配置
     private Boolean enableThinking = false;           // 是否开启深度思考
-    private Integer thinkingBudgetTokens = 1024;      // 思考预算（仅 Claude/Qwen 生效）
-    private String reasoningEffort;                   // OpenAI 推理强度: low|medium|high
+    private Integer thinkingBudgetTokens = 1024;      // 思考预算（通义千问、Claude 4.5 及更早生效）
+    private String reasoningEffort;                   // 推理强度: low|medium|high（OpenAI 推理模型、Claude 4.6 及以后）
     private Boolean returnThinking = true;            // 是否返回思考内容到客户端
 
     private Map<String, Object> extraParams = new HashMap<>(); // 额外参数
@@ -1050,7 +1077,7 @@ Top P（核采样）控制词汇选择范围：
 | 0.9 | 考虑累计概率 90% 的词汇，较为多样 |
 | 1.0 | 考虑所有词汇，最大多样性 |
 
-**建议**: 通常设置 Temperature 或 Top P 其中之一，不要同时调整两者。
+**建议**: 通常设置 Temperature 或 Top P 其中之一，不要同时调整两者。Claude 不能同时传，框架只传温度；Claude 4.7 及以后、OpenAI 推理模型两个都不接受，框架不会发送。
 
 ### Max Tokens 参数
 
@@ -1104,7 +1131,7 @@ public class OptimalModelService {
             case HIGH_QUALITY -> modelFactory.createChatModel("openai", "gpt-4-turbo");
 
             // 代码相关：使用代码专用模型
-            case CODE_RELATED -> modelFactory.createChatModel("deepseek", "deepseek-coder");
+            case CODE_RELATED -> modelFactory.createChatModel("claude", "claude-sonnet-5-6");
 
             // 隐私敏感：使用本地模型
             case PRIVACY_SENSITIVE -> modelFactory.createChatModel("ollama");
@@ -1428,7 +1455,7 @@ public enum ModelProvider {
 public class LangChain4jProperties {
     private Boolean enabled = true;
     private String defaultProvider = "deepseek";
-    private String defaultModel = "deepseek-chat";
+    private String defaultModel = "deepseek-flash";
     private Duration timeout = Duration.ofSeconds(60);
     private Integer maxRetries = 3;
 
@@ -1560,7 +1587,7 @@ streamingModel.chat(List.of(UserMessage.from("...")),
 
 `onPartialThinking` 是 1.14.1 新增的回调，仅在以下条件同时满足时触发：
 
-- 使用的是推理模型（`deepseek-reasoner` / `o1-mini` / Claude Extended Thinking 等）
+- 使用的是会思考的模型（`deepseek-flash`、Claude、通义千问思考模型等）
 - 配置 `enable-thinking: true`
 - 配置 `return-thinking: true`
 
@@ -1585,8 +1612,8 @@ TokenUsage 接口保持兼容，无需修改。
 | `AiMessage.thinking()` | 同步响应中获取推理内容 |
 | `OpenAiChatModelBuilder.returnThinking(Boolean)` | OpenAI 兼容协议下解析 `reasoning_content` |
 | `OpenAiChatModelBuilder.reasoningEffort(String)` | OpenAI 推理强度 |
-| `AnthropicChatModelBuilder.thinkingType(String)` | Claude Extended Thinking 协议 |
-| `AnthropicChatModelBuilder.thinkingBudgetTokens(Integer)` | Claude 思考预算 |
+| `AnthropicChatModelBuilder.thinkingType(String)` | Claude 思考方式：`adaptive`、`enabled` 或 `disabled` |
+| `AnthropicChatModelBuilder.thinkingBudgetTokens(Integer)` | Claude 4.5 及更早的思考预算 |
 | `QwenChatRequestParameters.enableThinking(Boolean)` | 通义千问启用思考 |
 | `QwenChatRequestParameters.thinkingBudget(Integer)` | 通义千问思考预算 |
 | `OllamaChatModelBuilder.think(Boolean)` | Ollama 暴露思考块 |

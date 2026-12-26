@@ -414,7 +414,7 @@ public R<AiChatVo> aiChat(@Valid @RequestBody AiChatBo bo) {
 AiChatBo chatBo = new AiChatBo();
 chatBo.setMessage("请帮我解释一下什么是微服务架构");
 chatBo.setProvider("deepseek");
-chatBo.setModelName("deepseek-chat");
+chatBo.setModelName("deepseek-flash");
 chatBo.setTemperature(0.7);
 chatBo.setMaxTokens(2000);
 
@@ -433,7 +433,7 @@ Content-Type: application/json
 {
   "message": "请帮我解释一下什么是微服务架构",
   "provider": "deepseek",
-  "modelName": "deepseek-chat",
+  "modelName": "deepseek-flash",
   "temperature": 0.7,
   "maxTokens": 2000
 }
@@ -607,7 +607,7 @@ langchain4j:
   deepseek:
     api-key: ${DEEPSEEK_API_KEY}
     base-url: https://api.deepseek.com/v1
-    model-name: deepseek-chat
+    model-name: deepseek-flash
     temperature: 0.7
     max-tokens: 2000
     timeout: 60s
@@ -1169,7 +1169,7 @@ deepseek:
 # 3. 测试网络连接
 curl -X POST https://api.deepseek.com/v1/chat/completions \
   -H "Authorization: Bearer YOUR_API_KEY" \
-  -d '{"model":"deepseek-chat","messages":[{"role":"user","content":"Hello"}]}'
+  -d '{"model":"deepseek-flash","messages":[{"role":"user","content":"Hello"}]}'
 
 # 4. 配置权限
 INSERT INTO sys_menu (menu_name, perms) VALUES ('AI对话', 'base:ai:chat');

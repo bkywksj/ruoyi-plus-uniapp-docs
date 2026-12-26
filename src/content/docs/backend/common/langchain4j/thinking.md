@@ -13,7 +13,7 @@ description: "深度思考（Deep Thinking / Reasoning / Chain-of-Thought）是�
 - **统一封装** - 把各供应商的 thinking 协议（DeepSeek `reasoning_content`、Claude `thinking_type`、Qwen `enable_thinking`、Ollama `think`、OpenAI `reasoning_effort`）抽象为一组统一参数
 - **双阶段输出** - 流式响应通过 `phase=thinking` 与 `phase=content` 区分推理增量与最终回复增量，前端可分通道渲染
 - **配置驱动** - 通过 `langchain4j.{provider}.enableThinking` 全局开关 + `ChatRequest.thinkingEnabled` 请求覆盖，支持「全局关闭、按请求启用」或「全局开启、按请求关闭」两种治理模式
-- **预算可控** - Claude 与 Qwen 通过 `thinkingBudgetTokens` 限制思考最大 token 数；OpenAI 系列通过 `reasoningEffort` 控制思考强度
+- **深浅可调** - 通义千问和 Claude 4.5 及更早通过 `thinkingBudgetTokens` 限制思考 token 数；OpenAI 推理模型和 Claude 4.6 及以后通过 `reasoningEffort` 控制思考强度
 - **安全收窄** - 请求级覆盖只能"收窄"权限：后端 `enableThinking=false` 时，前端传 `thinkingEnabled=true` 不会越权开启
 - **服务端可见** - 关闭 `returnThinking` 后，推理内容仅在服务端日志可见，不会推送到客户端，满足合规要求
 - **完整的会话保存** - 多轮对话只把最终回复持久化到记忆，不会污染上下文，避免推理内容反复被模型读取
@@ -40,12 +40,12 @@ description: "深度思考（Deep Thinking / Reasoning / Chain-of-Thought）是�
 
 | 场景 | 收益 | 推荐模型 |
 |------|------|---------|
-| 复杂数学推理 | 减少计算错误、提供清晰推导步骤 | DeepSeek-Reasoner / Qwen3-Thinking / o1 |
-| 多步逻辑分析 | 拆解步骤、避免遗漏前提 | Claude Sonnet thinking / DeepSeek-R1 |
-| 代码调试与重构 | 罗列假设、对比方案、提出验证步骤 | DeepSeek-Reasoner / Claude thinking |
-| 业务规划与方案设计 | 显式列出权衡、约束、替代方案 | Claude thinking / Qwen3-Thinking |
-| 知识密集型问答 | 先做信息整合再回答，降低幻觉率 | DeepSeek-Reasoner / Qwen-QwQ |
-| 自动化测试用例生成 | 先思考用例分类，再生成具体用例 | DeepSeek-Reasoner / Claude thinking |
+| 复杂数学推理 | 减少计算错误、提供清晰推导步骤 | DeepSeek / Qwen3-Thinking / o1 |
+| 多步逻辑分析 | 拆解步骤、避免遗漏前提 | Claude / DeepSeek |
+| 代码调试与重构 | 罗列假设、对比方案、提出验证步骤 | DeepSeek / Claude |
+| 业务规划与方案设计 | 显式列出权衡、约束、替代方案 | Claude / Qwen3-Thinking |
+| 知识密集型问答 | 先做信息整合再回答，降低幻觉率 | DeepSeek / Qwen-QwQ |
+| 自动化测试用例生成 | 先思考用例分类，再生成具体用例 | DeepSeek / Claude |
 
 ### 不适用场景
 
@@ -61,7 +61,7 @@ description: "深度思考（Deep Thinking / Reasoning / Chain-of-Thought）是�
 深度思考 ≠ 让模型输出更长的答案。两者本质区别：
 
 - **长输出**：直接增加 `maxTokens`，让最终回复更详细；但模型仍是「一气呵成」生成
-- **深度思考**：模型先内部规划，再写最终答案；推理部分占用独立的 token 预算（`thinkingBudgetTokens`），与 `maxTokens` 控制的最终回复 token 数互不影响
+- **深度思考**：模型先内部规划，再写最终答案；思考也要消耗输出 token，Claude 的 `max-tokens` 就包含思考部分，开启后要适当调大
 
 ## 配置项详解
 
@@ -74,7 +74,7 @@ langchain4j:
   deepseek:
     enabled: true
     api-key: ${LANGCHAIN4J_DEEPSEEK_API_KEY}
-    model-name: deepseek-reasoner          # 必须使用支持推理的模型
+    model-name: deepseek-flash
     max-tokens: 8192
     # 深度思考开关
     enable-thinking: true
@@ -94,17 +94,18 @@ langchain4j:
   claude:
     enabled: true
     api-key: ${LANGCHAIN4J_CLAUDE_API_KEY}
-    model-name: claude-3-5-sonnet-20241022
+    base-url: https://api.anthropic.com/v1
+    model-name: claude-sonnet-5-6
     max-tokens: 16384
     enable-thinking: true
-    # Claude 必填；要求 thinking-budget-tokens < max-tokens
-    thinking-budget-tokens: 4096
+    # 思考深浅：low | medium | high，不填用模型默认值
+    reasoning-effort: medium
     return-thinking: true
 
   openai:
     enabled: true
     api-key: ${LANGCHAIN4J_OPENAI_API_KEY}
-    model-name: o1-mini                    # 必须是 o1/o3/gpt-5-thinking 系列
+    model-name: o1-mini                    # o 系列、gpt-5 及之后的模型
     max-tokens: 8192
     enable-thinking: true
     # OpenAI 用强度档位代替预算，取值 low | medium | high
@@ -123,11 +124,11 @@ langchain4j:
 
 | 字段 | 类型 | 默认 | 说明 |
 |------|------|------|------|
-| `enable-thinking` | `Boolean` | `false` | 深度思考总开关；为 `false` 时其他思考字段全部失效 |
-| `thinking-budget-tokens` | `Integer` | `1024` | 思考阶段最大 token 数。仅 Claude（必填）和 Qwen（可选）生效；DeepSeek/OpenAI/Ollama 忽略此字段 |
-| `reasoning-effort` | `String` | `null` | OpenAI 系列推理强度，取值 `low` / `medium` / `high`；其他供应商忽略 |
+| `enable-thinking` | `Boolean` | `false` | 深度思考总开关；为 `false` 时其他思考字段全部失效。Claude Opus / Sonnet 5.5 起不能关闭思考，填 `false` 时只是不返回思考内容 |
+| `thinking-budget-tokens` | `Integer` | `1024` | 思考阶段最大 token 数，通义千问、Claude 4.5 及更早生效。Claude 4.6 及以后不接受预算，没配 `reasoning-effort` 且预算达到 8192 时，换算成 `high` |
+| `reasoning-effort` | `String` | `null` | 推理强度，取值 `low` / `medium` / `high`，OpenAI 推理模型、Claude 4.6 及以后生效 |
 | `return-thinking` | `Boolean` | `true` | 是否把推理内容下发到客户端。设为 `false` 时模型仍然推理，但 `reasoningContent` 字段不会推送给前端，仅记录到服务端 |
-| `max-tokens` | `Integer` | `2048` | 最终回复的最大 token 数。注意 Claude 要求 `thinking-budget-tokens < max-tokens` |
+| `max-tokens` | `Integer` | `2048` | 最大输出 token 数。Claude 4.5 及更早要求 `thinking-budget-tokens < max-tokens` |
 
 ### 请求级覆盖
 
@@ -137,8 +138,8 @@ langchain4j:
 ChatRequest request = new ChatRequest()
     .setMessage("分析这道数学题: ...")
     .setProvider("deepseek")
-    .setThinkingEnabled(true)        // 本次请求强制启用 / 关闭思考
-    .setThinkingBudgetTokens(8192);  // 本次请求覆盖预算（仅 Claude/Qwen 生效）
+    .setThinkingEnabled(true)        // 本次请求启用 / 关闭思考
+    .setThinkingBudgetTokens(8192);  // 本次请求覆盖预算（DeepSeek 不使用预算）
 ```
 
 请求级覆盖遵循以下规则：
@@ -179,40 +180,30 @@ private ThinkingOptions resolveThinkingOptions(ChatRequest request) {
 
 | 供应商 | 推荐模型 | enable-thinking | thinking-budget-tokens | reasoning-effort | return-thinking | 备注 |
 |--------|----------|----------------|------------------------|------------------|----------------|------|
-| DeepSeek | `deepseek-reasoner` | 必须 `true` | 忽略 | 忽略 | 生效 | OpenAI 兼容协议，自动解析 `reasoning_content` 字段 |
+| DeepSeek | `deepseek-flash` | 生效 | 忽略 | 忽略 | 生效 | 模型默认会思考，填 `false` 时明确告诉它不要思考；思考内容在 `reasoning_content` 字段 |
 | 通义千问 | `qwen3-thinking` / `qwq-32b-preview` | 必须 `true` | 生效（可选） | 忽略 | 生效 | 通过 `QwenChatRequestParameters` 透传 `enable_thinking` 与 `thinking_budget` |
-| Claude | `claude-3-5-sonnet-20241022`+ | 必须 `true` | 必填，必须 `<` max-tokens | 忽略 | 生效 | 走 `thinkingType=enabled` 协议；预算 `<= 0` 自动回退到 1024 |
-| OpenAI | `o1-mini` / `o1` / `o3` / `gpt-5-thinking` | 必须 `true` | 忽略 | 生效 | 生效 | 普通 GPT 模型即使开启 `enable-thinking` 也不会推理；用 `reasoning-effort` 控制思考强度 |
+| Claude 4.6 及以后 | `claude-sonnet-5-6` / `claude-opus-5-6` | 生效 | 达到 8192 时按 `high` 处理 | 生效 | 生效 | 由模型决定想多久；Opus / Sonnet 5.5 起不能关闭 |
+| Claude 4.5 及更早 | `claude-haiku-4-5` | 生效 | 生效，必须 `<` max-tokens | 忽略 | 生效 | 预算 `<= 0` 按 1024 处理 |
+| OpenAI | o 系列、`gpt-5` 及之后 | 生效 | 忽略 | 生效 | 生效 | 普通 GPT 模型即使开启 `enable-thinking` 也不会推理；用 `reasoning-effort` 控制思考强度 |
 | Ollama | `deepseek-r1` / `qwq` | 必须 `true` | 忽略 | 忽略 | 生效 | 通过 `think=true` 让本地模型暴露思考块 |
 
 ### DeepSeek
 
-DeepSeek 使用 OpenAI 兼容协议，思考内容通过 `reasoning_content` 字段返回。`ModelFactory` 在开启 thinking 时调用 `builder.returnThinking(true)`，langchain4j 1.x 的 OpenAI 客户端会自动识别该字段并填充到 `AiMessage.thinking()`：
+DeepSeek 默认就会思考，只是不传参数并不能关掉。框架每次请求都会明确传 `thinking.type`：
 
 ```java
-private ChatModel createDeepSeekChatModel(String modelName, ThinkingOptions thinking) {
-    ModelConfig config = effectiveConfig(properties.getDeepseek(), thinking);
-    validateConfig(config, "DeepSeek");
+private Map<String, Object> deepSeekThinking(ModelConfig config) {
+    String type = Boolean.TRUE.equals(config.getEnableThinking()) ? "enabled" : "disabled";
+    return Map.of("thinking", Map.of("type", type));
+}
 
-    OpenAiChatModel.OpenAiChatModelBuilder builder = OpenAiChatModel.builder()
-            .apiKey(config.getApiKey())
-            .baseUrl(getBaseUrl(config, ModelProvider.DEEPSEEK))
-            .modelName(getModelName(modelName, config, "deepseek-chat"))
-            .temperature(config.getTemperature())
-            .topP(config.getTopP())
-            .maxTokens(config.getMaxTokens())
-            .timeout(properties.getTimeout())
-            .maxRetries(properties.getMaxRetries());
-
-    if (Boolean.TRUE.equals(config.getEnableThinking())) {
-        builder.returnThinking(Boolean.TRUE.equals(config.getReturnThinking()));
-    }
-
-    return builder.build();
+if (Boolean.TRUE.equals(config.getEnableThinking())) {
+    // 调用过工具后，后续请求必须带上之前的思考内容，否则 DeepSeek 返回 400
+    builder.returnThinking(true).sendThinking(true);
 }
 ```
 
-**<Warn/> 注意**：必须将 `model-name` 设为 `deepseek-reasoner`，普通的 `deepseek-chat` 不支持推理输出。
+思考内容总是会取回。`return-thinking: false` 时由 `ChatService` 去掉，不推给前端。
 
 ### 通义千问（Qwen）
 
@@ -234,32 +225,44 @@ private QwenChatRequestParameters buildQwenThinkingParameters(ModelConfig config
 
 ### Anthropic Claude
 
-Claude 的 Extended Thinking 通过 `thinking_type=enabled` 与 `thinking_budget_tokens` 两个参数控制，且 Anthropic 强约束 `thinking_budget_tokens < max_tokens`：
+Claude 每一代对参数的要求都不同，传错会直接返回 400。框架按模型名里的版本自动处理：
+
+| 模型 | 温度 | 深度思考 |
+|------|------|----------|
+| 4.5 及更早 | 不思考时发送，上限为 1 | 按 `thinking-budget-tokens` 思考 |
+| 4.6 | 不思考时发送，上限为 1 | 由模型决定想多久，深浅用 `reasoning-effort` 调 |
+| 4.7、4.8 | 不发送 | 同上 |
+| Opus 5、Sonnet 5、Haiku 5.5 | 不发送 | 同上，默认就会思考，`enable-thinking: false` 时关闭 |
+| Opus 5.5、Sonnet 5.5 及更新 | 不发送 | 同上，不能关闭，`enable-thinking: false` 时只是不返回思考内容 |
+
+- `top-p` 不能和温度同时传，框架不会发送给 Claude
+- 地址要包含 `/v1`，如 `https://api.anthropic.com/v1`
+- 认不出版本的模型名按最新模型处理
+
+4.6 及以后用 `reasoning-effort` 调节深浅。没有配置时，请求里的预算达到 8192（前端的「深度」档）按 `high` 处理，其余用模型默认值：
 
 ```java
-private Integer ensureClaudeBudget(ModelConfig config) {
+private static Map<String, Object> claudeEffort(ModelConfig config) {
+    String effort = config.getReasoningEffort();
     Integer budget = config.getThinkingBudgetTokens();
-    Integer maxTokens = config.getMaxTokens();
-    if (budget == null || budget <= 0) {
-        budget = 1024;
+    if (StrUtil.isBlank(effort) && budget != null && budget >= DEEP_THINKING_BUDGET) {
+        effort = "high";
     }
-    if (maxTokens != null && budget >= maxTokens) {
-        log.warn("Claude thinkingBudgetTokens({}) 必须小于 maxTokens({})，自动调整为 maxTokens/2", budget, maxTokens);
-        budget = Math.max(1024, maxTokens / 2);
-    }
-    return budget;
+    return StrUtil.isBlank(effort) ? Map.of() : Map.of("output_config", Map.of("effort", effort));
 }
 ```
 
-框架做了三层兜底：
+新模型会核对思考内容之前的历史有没有变，而会话记忆会丢掉较早的消息，所以框架不会把思考内容发回给 Claude 4.6 及以后的模型。
 
-1. 预算 `<= 0` 自动回退到 1024
-2. 预算 `>= max-tokens` 自动调整为 `max-tokens / 2`
-3. 调整时打 WARN 级日志，便于运维排查
+4.5 及更早的模型用预算控制，预算不合适时框架会调整：
+
+1. 预算 `<= 0` 时按 1024 处理
+2. 预算 `>= max-tokens` 时调整为 `max-tokens / 2`，并打印警告日志
+3. `max-tokens` 不超过 1024 时放不下最小预算，本次不开启思考
 
 ### OpenAI
 
-OpenAI 的推理模型（`o1` / `o3` / `gpt-5-thinking`）使用「强度档位」而非「token 预算」：
+OpenAI 的推理模型（o 系列、`gpt-5` 及之后，名字带 chat 的除外）使用「强度档位」而非「token 预算」。这些模型不接受温度和 `top-p`，长度限制用 `max_completion_tokens`，框架会自动处理：
 
 ```java
 private void applyOpenAiReasoning(OpenAiChatModel.OpenAiChatModelBuilder builder, ModelConfig config) {
@@ -311,7 +314,7 @@ public class ThinkingChatExample {
         ChatRequest request = new ChatRequest()
                 .setMessage("一个长方形的周长是 24，长是宽的 2 倍，求面积。请一步步分析。")
                 .setProvider("deepseek")
-                .setModelName("deepseek-reasoner")
+                .setModelName("deepseek-flash")
                 .setMode(ChatMode.SINGLE)
                 .setThinkingEnabled(true);
 
@@ -427,7 +430,7 @@ public class StreamingThinkingExample {
         ChatRequest request = new ChatRequest()
                 .setMessage("帮我设计一个分布式 ID 生成器，要求支持每秒百万级 QPS，简述设计思路")
                 .setProvider("deepseek")
-                .setModelName("deepseek-reasoner")
+                .setModelName("deepseek-flash")
                 .setMode(ChatMode.CONTINUOUS)
                 .setSessionId("user-123-session-1")
                 .setThinkingEnabled(true)
@@ -655,7 +658,7 @@ ws.onopen = () => {
     type: 'ai_chat',
     message: '帮我推导勾股定理',
     provider: 'deepseek',
-    modelName: 'deepseek-reasoner',
+    modelName: 'deepseek-flash',
     mode: 'continuous',
     sessionId: 'demo-session',
     thinkingEnabled: true,
@@ -717,7 +720,7 @@ public class TieredThinkingService {
 
         ChatRequest request = new ChatRequest()
             .setMessage(message)
-            .setProvider("claude")
+            .setProvider("qianwen")
             .setSessionId(userId)
             .setThinkingEnabled(true)
             .setThinkingBudgetTokens(budget);
@@ -782,25 +785,18 @@ public class ThinkingMetrics {
 
 通过 Grafana 把 `ai.token.thinking / ai.token.output` 比例画出来，可以快速发现「思考过度」（比例 > 5）或「思考不充分」（比例 < 0.3）的异常会话。
 
-### 5. 失败降级到非推理模型
+### 5. 失败时关闭思考重试
 
-推理模型通常贵且慢，遇到限流或超时时应降级到普通模型保住可用性：
+思考会让响应变慢，遇到超时时可以关闭思考再试一次。注意 `chat` 出错时不抛异常，原因写在 `error` 里：
 
 ```java
 public AiChatResponse chatWithFallback(ChatRequest request) {
-    try {
-        return chatService.chat(request);
-    } catch (Exception ex) {
-        log.warn("推理模型失败，降级到 deepseek-chat: {}", ex.getMessage());
-        ChatRequest fallback = new ChatRequest()
-            .setMessage(request.getMessage())
-            .setProvider("deepseek")
-            .setModelName("deepseek-chat")
-            .setMode(request.getMode())
-            .setSessionId(request.getSessionId())
-            .setThinkingEnabled(false);  // 关闭思考
-        return chatService.chat(fallback);
+    AiChatResponse response = chatService.chat(request);
+    if (StrUtil.isBlank(response.getError())) {
+        return response;
     }
+    log.warn("开启思考时调用失败，关闭思考重试: {}", response.getError());
+    return chatService.chat(request.setThinkingEnabled(false));
 }
 ```
 
@@ -826,7 +822,7 @@ public AiChatResponse chatWithFallback(ChatRequest request) {
 
 **问题原因:**
 
-- `model-name` 不是推理模型（如 DeepSeek 用了 `deepseek-chat` 而不是 `deepseek-reasoner`）
+- `enable-thinking` 没有开启，或请求里传了 `thinkingEnabled=false`
 - OpenAI 用了 `gpt-4o-mini` 等非推理模型
 - Ollama 拉取的是 `llama3.2` 等普通模型，不是 `deepseek-r1` / `qwq`
 - `return-thinking` 被显式设为 `false`
@@ -837,17 +833,16 @@ public AiChatResponse chatWithFallback(ChatRequest request) {
 
 | 供应商 | 错误模型 | 正确模型 |
 |--------|---------|---------|
-| DeepSeek | `deepseek-chat` | `deepseek-reasoner` |
 | 通义千问 | `qwen-turbo` | `qwen3-thinking` / `qwq-32b-preview` |
-| OpenAI | `gpt-4o` / `gpt-4o-mini` | `o1-mini` / `o1` / `o3` / `gpt-5-thinking` |
+| OpenAI | `gpt-4o` / `gpt-4o-mini` | o 系列、`gpt-5` 及之后 |
 | Ollama | `llama3.2` / `mistral` | `deepseek-r1:14b` / `qwq:32b` |
-| Claude | `claude-3-haiku` | `claude-3-5-sonnet-20241022`+ |
+| Claude | `claude-3-haiku` | `claude-sonnet-5-6` / `claude-opus-5-6` |
 
 ### 2. Claude 报错 `thinking_budget_tokens must be less than max_tokens`
 
 **问题原因:**
 
-Anthropic API 强约束 `thinking_budget_tokens < max_tokens`，违反时直接返回 400。
+Claude 4.5 及更早要求 `thinking_budget_tokens < max_tokens`，违反时直接返回 400。4.6 及以后不使用预算，不会遇到这个问题。
 
 **解决方案:**
 
@@ -998,9 +993,9 @@ public static class ModelConfig {
 
     /** 是否开启深度思考 */
     private Boolean enableThinking = false;
-    /** 思考预算 Token 数（仅 Claude/Qwen 生效） */
+    /** 思考预算 Token 数（通义千问、Claude 4.5 及更早生效） */
     private Integer thinkingBudgetTokens = 1024;
-    /** OpenAI 推理强度: low | medium | high */
+    /** 推理强度: low | medium | high（OpenAI 推理模型、Claude 4.6 及以后生效） */
     private String reasoningEffort;
     /** 是否在响应中返回思考内容 */
     private Boolean returnThinking = true;

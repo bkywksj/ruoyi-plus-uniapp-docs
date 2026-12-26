@@ -106,7 +106,7 @@ const { sendMessage } = useAiChat({
   provider: 'deepseek',
 
   // 具体模型名称
-  modelName: 'deepseek-chat',
+  modelName: 'deepseek-flash',
 
   // 温度参数：0-1，越高越随机
   temperature: 0.7,

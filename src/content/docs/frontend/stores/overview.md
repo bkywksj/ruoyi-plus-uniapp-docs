@@ -1264,7 +1264,7 @@ const createSession = (options?: {
     createdAt: now,
     updatedAt: now,
     provider: options?.provider || 'deepseek',
-    modelName: options?.modelName || 'deepseek-chat'
+    modelName: options?.modelName || 'deepseek-flash'
   }
 
   sessions.value.set(sessionId, newSession)
@@ -1331,7 +1331,7 @@ const sendMessage = (
     sessionId: sessionId,
     message: content,
     provider: options?.provider || session.provider || 'deepseek',
-    modelName: options?.modelName || session.modelName || 'deepseek-chat',
+    modelName: options?.modelName || session.modelName || 'deepseek-flash',
     mode: 'CONTINUOUS',
     systemPrompt: options?.systemPrompt,
     temperature: options?.temperature,
@@ -1456,7 +1456,7 @@ const createNewSession = () => {
   aiChatStore.createSession({
     title: '新对话',
     provider: 'deepseek',
-    modelName: 'deepseek-chat'
+    modelName: 'deepseek-flash'
   })
 }
 

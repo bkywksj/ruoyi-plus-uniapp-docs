@@ -175,18 +175,18 @@ public enum ChatMode {
 langchain4j:
   enabled: true  # 启用 LangChain4j
   default-provider: deepseek  # 默认模型提供商
-  default-model: deepseek-chat  # 默认模型名称
-  timeout: 60s  # 请求超时时间
-  max-retries: 3  # 最大重试次数
+  default-model: deepseek-flash  # 默认模型名称
+  timeout: 300s  # 请求超时时间
+  max-retries: 1  # 最大重试次数
 
   # DeepSeek 配置 (推荐)
   deepseek:
     enabled: true
     api-key: ${DEEPSEEK_API_KEY:your-api-key}  # 支持环境变量
     base-url: https://api.deepseek.com
-    model-name: deepseek-chat
+    model-name: deepseek-flash
     temperature: 0.7
-    max-tokens: 2048
+    max-tokens: 8192
 
   # OpenAI 配置
   openai:
@@ -210,10 +210,9 @@ langchain4j:
   claude:
     enabled: false
     api-key: ${CLAUDE_API_KEY:your-api-key}
-    base-url: https://api.anthropic.com
-    model-name: claude-3-5-sonnet-20241022
-    temperature: 0.7
-    max-tokens: 2048
+    base-url: https://api.anthropic.com/v1
+    model-name: claude-sonnet-5-6
+    max-tokens: 16384
 
   # Ollama 本地模型配置
   ollama:
@@ -396,33 +395,28 @@ langchain4j:
     enabled: true
     api-key: ${DEEPSEEK_API_KEY}
     base-url: https://api.deepseek.com
-    model-name: deepseek-chat  # 或 deepseek-coder
+    model-name: deepseek-flash
     temperature: 0.7
-    max-tokens: 2048
+    max-tokens: 8192
+    enable-thinking: true  # 填 false 时会明确告诉模型不要思考
 ```
 
 **支持的模型**：
-- `deepseek-chat` - 通用对话模型
-- `deepseek-coder` - 代码生成模型
+- `deepseek-flash` - 默认模型，对话和深度思考都用它
 
 **模型创建实现**：
 
 ```java
-private ChatModel createDeepSeekChatModel(String modelName) {
-    ModelConfig config = properties.getDeepseek();
-    String actualModelName = StringUtils.hasText(modelName)
-        ? modelName : config.getModelName();
-
-    return OpenAiChatModel.builder()
-        .baseUrl(config.getBaseUrl())
+OpenAiChatModel.OpenAiChatModelBuilder builder = OpenAiChatModel.builder()
         .apiKey(config.getApiKey())
-        .modelName(actualModelName)
+        .baseUrl(getBaseUrl(config, ModelProvider.DEEPSEEK))
+        .modelName(getModelName(modelName, config, "deepseek-flash"))
         .temperature(config.getTemperature())
+        .topP(config.getTopP())
         .maxTokens(config.getMaxTokens())
+        .customParameters(deepSeekThinking(config))   // 明确开启或关闭思考
         .timeout(properties.getTimeout())
-        .maxRetries(properties.getMaxRetries())
-        .build();
-}
+        .maxRetries(properties.getMaxRetries());
 ```
 
 ### 通义千问配置
@@ -472,36 +466,49 @@ langchain4j:
   claude:
     enabled: true
     api-key: ${CLAUDE_API_KEY}
-    base-url: https://api.anthropic.com
-    model-name: claude-3-5-sonnet-20241022
-    temperature: 0.7
-    max-tokens: 2048
+    base-url: https://api.anthropic.com/v1
+    model-name: claude-sonnet-5-6
+    max-tokens: 16384
 ```
 
 **支持的模型**：
-- `claude-3-5-sonnet-20241022` - 平衡性能与速度
-- `claude-3-opus-20240229` - 最强能力
-- `claude-3-haiku-20240307` - 快速响应
+- `claude-sonnet-5-6` - 平衡性能与速度，默认模型
+- `claude-opus-5-6` - 适合复杂任务
+- `claude-haiku-5-5` - 快速响应
 
 **模型创建实现**：
 
 ```java
-private ChatModel createClaudeChatModel(String modelName) {
-    ModelConfig config = properties.getClaude();
-    String actualModelName = StringUtils.hasText(modelName)
-        ? modelName : config.getModelName();
+String model = getModelName(modelName, config, "claude-sonnet-5-6");
+ClaudeOptions options = claudeOptions(model, config);   // 按模型版本决定发哪些参数
 
-    return AnthropicChatModel.builder()
-        .baseUrl(config.getBaseUrl())
+return AnthropicChatModel.builder()
         .apiKey(config.getApiKey())
-        .modelName(actualModelName)
-        .temperature(config.getTemperature())
+        .baseUrl(getBaseUrl(config, ModelProvider.CLAUDE))
+        .modelName(model)
+        .temperature(options.temperature())
         .maxTokens(config.getMaxTokens())
+        .thinkingType(options.thinkingType())
+        .thinkingBudgetTokens(options.thinkingBudget())
+        .customParameters(options.customParameters())
         .timeout(properties.getTimeout())
         .maxRetries(properties.getMaxRetries())
         .build();
-}
 ```
+
+不同版本的 Claude 接受的参数不一样，框架会按模型名自动处理：
+
+| 模型 | 温度 | 深度思考 |
+|------|------|----------|
+| 4.5 及更早 | 不思考时发送，上限为 1 | 按 `thinking-budget-tokens` 思考 |
+| 4.6 | 不思考时发送，上限为 1 | 由模型决定想多久，深浅用 `reasoning-effort` 调 |
+| 4.7、4.8 | 不发送 | 同上 |
+| Opus 5、Sonnet 5、Haiku 5.5 | 不发送 | 同上，默认就会思考，`enable-thinking: false` 时关闭 |
+| Opus 5.5、Sonnet 5.5 及更新 | 不发送 | 同上，不能关闭，`enable-thinking: false` 时只是不返回思考内容 |
+
+- `top-p` 不能和温度同时传，框架不会发送给 Claude
+- 地址要包含 `/v1`，如 `https://api.anthropic.com/v1`
+- 认不出版本的模型名按最新模型处理
 
 ### OpenAI 配置
 
@@ -580,7 +587,7 @@ AiChatResponse response2 = chatService.chat(request2);
 ChatRequest request3 = new ChatRequest();
 request3.setMessage("请用更简洁的方式解释");
 request3.setProvider("claude");
-request3.setModelName("claude-3-5-sonnet-20241022");
+request3.setModelName("claude-sonnet-5-6");
 AiChatResponse response3 = chatService.chat(request3);
 ```
 
@@ -606,14 +613,15 @@ public class ChatService {
     public AiChatResponse chat(ChatRequest request) {
         // 获取或创建模型
         ChatModel chatModel = getOrCreateModel(request);
-        String sessionId = getSessionId(request);
+        // 历史按「用户 ID:会话 ID」保存
+        String memoryId = memoryId(getOrGenerateSessionId(request), request.getOwnerId());
 
         // 根据模式处理对话
         AiChatResponse response = switch (request.getMode()) {
             case SINGLE -> handleSingleChat(chatModel, request);
-            case CONTINUOUS -> handleContinuousChat(chatModel, request, sessionId);
-            case RAG -> handleRagChat(chatModel, request, sessionId);
-            case FUNCTION -> handleFunctionChat(chatModel, request, sessionId);
+            case CONTINUOUS -> handleContinuousChat(chatModel, request, memoryId);
+            case RAG -> handleRagChat(chatModel, request, memoryId);
+            case FUNCTION -> handleFunctionChat(chatModel, request, memoryId);
         };
 
         return response;
@@ -801,212 +809,99 @@ private AiChatResponse handleFunctionChat(ChatModel chatModel, ChatRequest reque
 
 ### ChatMemoryManager
 
-`ChatMemoryManager` 负责管理会话记忆，支持内存和 Redis 两种存储方式：
+`ChatMemoryManager` 负责读写会话历史，支持 Redis 和内存两种存储方式。Redis 模式下每次都直接读写 Redis，本机不保留会话对象，所以应用重启、请求换到另一台机器后，历史都能接上，清空会话也对所有机器生效。
 
 ```java
-@Component
-@RequiredArgsConstructor
-@Slf4j
-public class ChatMemoryManager {
+public ChatMemory getOrCreateMemory(String sessionId) {
+    String id = sessionId == null ? generateSessionId() : sessionId;
+    int maxMessages = properties.getChat().getHistorySize();
 
-    private final LangChain4jProperties properties;
-    private final RedisChatStore redisChatStore;
-
-    /**
-     * 会话记忆缓存
-     * 使用 ConcurrentHashMap 保证线程安全
-     */
-    private final Map<String, ChatMemory> memoryCache = new ConcurrentHashMap<>();
-
-    /**
-     * 获取或创建会话记忆
-     */
-    public ChatMemory getOrCreateMemory(String sessionId) {
-        return memoryCache.computeIfAbsent(sessionId, this::createMemory);
+    if (useRedis()) {
+        return MessageWindowChatMemory.builder()
+            .id(id)
+            .maxMessages(maxMessages)
+            .chatMemoryStore(redisChatStore)
+            .build();
     }
 
-    /**
-     * 创建会话记忆
-     */
-    private ChatMemory createMemory(String sessionId) {
-        int maxMessages = properties.getChat().getHistorySize();
-
-        if ("redis".equalsIgnoreCase(properties.getChat().getMemoryStoreType())) {
-            // 使用 Redis 存储
-            return MessageWindowChatMemory.builder()
-                .id(sessionId)
-                .maxMessages(maxMessages)
-                .chatMemoryStore(redisChatStore)
-                .build();
-        } else {
-            // 使用内存存储
-            return MessageWindowChatMemory.withMaxMessages(maxMessages);
-        }
-    }
-
-    /**
-     * 清除会话记忆
-     */
-    public void clearMemory(String sessionId) {
-        ChatMemory memory = memoryCache.remove(sessionId);
-        if (memory != null) {
-            memory.clear();
-        }
-        log.info("Cleared chat memory for session: {}", sessionId);
-    }
-
-    /**
-     * 获取会话历史
-     */
-    public List<ChatMessage> getHistory(String sessionId) {
-        ChatMemory memory = memoryCache.get(sessionId);
-        return memory != null ? memory.messages() : Collections.emptyList();
-    }
-
-    /**
-     * 清理过期会话
-     */
-    @Scheduled(fixedRate = 300000) // 每5分钟执行
-    public void cleanupExpiredSessions() {
-        long timeout = properties.getChat().getSessionTimeout() * 60 * 1000;
-        long now = System.currentTimeMillis();
-
-        memoryCache.entrySet().removeIf(entry -> {
-            // 检查会话是否过期
-            // 这里简化处理，实际可以记录最后访问时间
-            return false;
-        });
-    }
+    removeExpiredSessions();
+    return localSessions.compute(id, (key, old) -> new LocalSession(
+        old == null ? MessageWindowChatMemory.withMaxMessages(maxMessages) : old.memory(),
+        System.currentTimeMillis())).memory();
 }
 ```
+
+> 参考: ruoyi-common/ruoyi-common-langchain4j/src/main/java/plus/ruoyi/common/langchain4j/core/chat/ChatMemoryManager.java
+
+| 方法 | 说明 |
+|------|------|
+| `getOrCreateMemory` | 获取会话历史，没有就新建 |
+| `getMessages` | 查看会话历史 |
+| `clearMemory` | 清空一个会话 |
+| `clearAllMemories` | 清空全部会话 |
+| `beginAnswer` / `endAnswer` | 标记会话开始回答、结束回答 |
+| `removeExpiredSessions` | 清理内存模式的过期会话，每次使用时自动执行，不用另写定时任务 |
+| `getActiveSessionCount` | 当前会话数量 |
 
 ### RedisChatStore
 
-`RedisChatStore` 实现 `ChatMemoryStore` 接口，提供 Redis 持久化存储：
+`RedisChatStore` 实现 langchain4j 的 `ChatMemoryStore` 接口，把消息存成 Redis 列表，每次读写都会重新计算有效期：
 
 ```java
-@Component
-@RequiredArgsConstructor
-@Slf4j
-public class RedisChatStore implements ChatMemoryStore {
+@Override
+public void updateMessages(Object memoryId, List<ChatMessage> messages) {
+    String key = buildKey(memoryId);
 
-    private static final String CHAT_MEMORY_KEY_PREFIX = "langchain4j:chat:";
-
-    private final LangChain4jProperties properties;
-
-    /**
-     * 获取会话消息
-     */
-    @Override
-    public List<ChatMessage> getMessages(Object memoryId) {
-        String key = buildKey(memoryId);
-
-        List<String> jsonMessages = RedisUtils.getCacheList(key);
-        if (CollectionUtils.isEmpty(jsonMessages)) {
-            return new ArrayList<>();
-        }
-
-        return jsonMessages.stream()
-            .map(ChatMessageSerializer::messageFromJson)
-            .filter(Objects::nonNull)
-            .collect(Collectors.toList());
-    }
-
-    /**
-     * 更新会话消息
-     */
-    @Override
-    public void updateMessages(Object memoryId, List<ChatMessage> messages) {
-        String key = buildKey(memoryId);
-
-        // 序列化消息
+    try {
         List<String> jsonMessages = messages.stream()
-            .map(ChatMessageSerializer::messageToJson)
-            .collect(Collectors.toList());
+                .map(ChatMessageSerializer::messageToJson)
+                .toList();
 
-        // 计算过期时间
-        Duration duration = Duration.ofMinutes(properties.getChat().getSessionTimeout());
-
-        // 存储到 Redis
+        // 传入的是完整消息列表，必须整体替换；setCacheList 是追加，要先删除
         RedisUtils.deleteObject(key);
-        if (!jsonMessages.isEmpty()) {
-            RedisUtils.setCacheList(key, jsonMessages, duration);
+        if (CollUtil.isEmpty(jsonMessages)) {
+            return;
         }
+        Duration duration = Duration.ofMinutes(properties.getChat().getSessionTimeout());
+        RedisUtils.setCacheList(key, jsonMessages, duration);
 
-        log.debug("Updated chat memory in Redis, key: {}, messages: {}",
-            key, messages.size());
-    }
-
-    /**
-     * 删除会话消息
-     */
-    @Override
-    public void deleteMessages(Object memoryId) {
-        String key = buildKey(memoryId);
-        RedisUtils.deleteObject(key);
-        log.debug("Deleted chat memory from Redis, key: {}", key);
-    }
-
-    /**
-     * 构建 Redis Key
-     */
-    private String buildKey(Object memoryId) {
-        return CHAT_MEMORY_KEY_PREFIX + memoryId.toString();
+    } catch (Exception e) {
+        log.error("更新会话消息失败，会话ID: {}", memoryId, e);
+        throw ServiceException.of("会话记录保存失败，请稍后再试");
     }
 }
 ```
 
-### 消息序列化
+> 参考: ruoyi-common/ruoyi-common-langchain4j/src/main/java/plus/ruoyi/common/langchain4j/store/redis/RedisChatStore.java
+
+读写失败时会抛出异常，本次提问返回错误，不会当成没有历史继续回答，否则原来的历史会被这次的提问覆盖。只有一种情况例外：回答已经生成、保存回复时失败，这时照常返回回答，只记录日志。
+
+消息的转换使用 langchain4j 自带的 `ChatMessageSerializer` 和 `ChatMessageDeserializer`。
+
+### 会话按用户隔离
+
+会话 ID 由前端传来，只凭它无法判断是谁的会话。历史按「用户 ID:会话 ID」保存，提问、查看、清空时都要带上当前登录用户的 ID，这样传别人的会话 ID，只会找到自己名下的空会话。
 
 ```java
-public class ChatMessageSerializer {
+Long userId = LoginHelper.getUserId();
 
-    private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
+// 提问
+chatService.chat(request.setOwnerId(userId));
 
-    /**
-     * 消息转JSON
-     */
-    public static String messageToJson(ChatMessage message) {
-        try {
-            Map<String, Object> data = new HashMap<>();
-            data.put("type", message.type().name());
-            data.put("text", getMessageText(message));
-
-            if (message instanceof SystemMessage) {
-                data.put("role", "system");
-            } else if (message instanceof UserMessage) {
-                data.put("role", "user");
-            } else if (message instanceof AiMessage) {
-                data.put("role", "assistant");
-            }
-
-            return OBJECT_MAPPER.writeValueAsString(data);
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to serialize message", e);
-        }
-    }
-
-    /**
-     * JSON转消息
-     */
-    public static ChatMessage messageFromJson(String json) {
-        try {
-            Map<String, Object> data = OBJECT_MAPPER.readValue(json, Map.class);
-            String type = (String) data.get("type");
-            String text = (String) data.get("text");
-
-            return switch (type) {
-                case "SYSTEM" -> SystemMessage.from(text);
-                case "USER" -> UserMessage.from(text);
-                case "AI" -> AiMessage.from(text);
-                default -> null;
-            };
-        } catch (Exception e) {
-            throw new RuntimeException("Failed to deserialize message", e);
-        }
-    }
-}
+// 查看历史、清空会话，用户 ID 要和提问时一致
+List<ChatMessage> history = chatService.getSessionMessages(sessionId, userId);
+chatService.clearSession(sessionId, userId);
 ```
+
+- `ownerId` 加了 `@JsonIgnore`，前端传来的值不会被采用，只能由后端设置
+- 框架自带的 `AiChatController` 和 WebSocket 处理器已经设置好，自己写的接口要记得设置
+- 定时任务这类没有登录用户的场景可以不设置，查看和清空时用不带用户 ID 的方法
+
+### 同一个会话一次只答一个问题
+
+历史是整份读出、整份写回的，同一个会话同时回答两个问题会互相覆盖。所以除了单轮模式，同一个会话一次只回答一个问题，上一个问题还没答完时再提问，会返回「上一个问题还在回答，请稍后再问」。不同会话互不影响。
+
+回答完成或出错后会自动释放。应用在回答中途重启时，最多 5 分钟后自动释放。
 
 ## 流式响应处理
 
@@ -1404,7 +1299,7 @@ public class ChatRequest {
 
     /**
      * 模型名称
-     * 如: deepseek-chat, gpt-4-turbo
+     * 如: deepseek-flash, claude-sonnet-5-6
      */
     private String modelName;
 
@@ -1565,7 +1460,7 @@ public class LangChain4jProperties {
     /**
      * 默认模型
      */
-    private String defaultModel = "deepseek-chat";
+    private String defaultModel = "deepseek-flash";
 
     /**
      * 请求超时时间
@@ -1811,7 +1706,8 @@ langchain4j:
 // 使用更快的模型
 ChatRequest request = new ChatRequest();
 request.setProvider("deepseek");
-request.setModelName("deepseek-chat");  // 比deepseek-coder更快
+request.setModelName("deepseek-flash");
+request.setThinkingEnabled(false);  // 简单问题不需要思考
 
 // 或使用本地Ollama
 request.setProvider("ollama");

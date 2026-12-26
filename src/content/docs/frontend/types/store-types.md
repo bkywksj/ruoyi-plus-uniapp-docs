@@ -1139,7 +1139,7 @@ const createNewSession = () => {
   aiChatStore.createSession({
     title: '新对话',
     provider: 'deepseek',
-    modelName: 'deepseek-chat'
+    modelName: 'deepseek-flash'
   })
 }
 
