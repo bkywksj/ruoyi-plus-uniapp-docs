@@ -200,16 +200,16 @@ public class PasswordAuthStrategy implements IAuthStrategy {
 - 钉钉、企业微信
 
 **核心流程**:
-1. **OAuth授权**: 跳转第三方平台进行授权
-2. **授权回调**: 接收第三方平台的授权回调
+1. **OAuth授权**: 检查发起的域名，生成 state，跳转第三方平台进行授权
+2. **授权回调**: 核对 state 是当前标签页发起的，校验通过后作废
 3. **用户信息获取**: 获取第三方平台的用户信息
 4. **账号绑定**: 将第三方账号与系统用户绑定
 5. **登录处理**: 基于绑定关系完成登录
 
 **绑定管理**:
 - **账号绑定**: 已有用户绑定第三方账号
-- **自动注册**: 新用户通过第三方账号自动创建
-- **解绑操作**: 用户可自主解绑第三方账号
+- **自动注册**: 自动注册和公开注册两个开关都打开时，自动创建用户；带邀请码的不受公开注册开关限制
+- **解绑操作**: 用户只能解绑自己的第三方账号
 - **多账号支持**: 同一用户可绑定多个第三方平台
 
 ## 4. 验证码系统
@@ -511,15 +511,25 @@ GET /auth/emailCode?email=test@example.com
 
 #### 获取授权URL
 ```http
-GET /auth/socialAuthUrl/{source}
+GET /auth/socialBindUrl/{source}?domain=admin.example.com
 ```
+
+`domain` 是当前页面的域名，只允许回调地址所在的域名和 `justauth.allowed-domains` 里的域名。可选参数 `inviteCode` 用于注册时绑定角色和部门。
+
+#### 查询发起授权的域名
+```http
+GET /auth/socialCallbackDomain?state=state_value
+```
+
+多个域名共用一个回调地址时，回调页用它跳回发起的域名。state 无效或已经用过时返回失败。
 
 #### 社交登录
 ```http
-POST /auth/socialLogin
+POST /auth/userLogin
 Content-Type: application/json
 
 {
+    "authType": "social",
     "source": "github",
     "socialCode": "authorization_code",
     "socialState": "state_value"
@@ -632,14 +642,14 @@ sequenceDiagram
 
     User->>Frontend: 1. 点击第三方登录
     Frontend->>Backend: 2. 获取授权URL
-    Backend->>OAuth: 3. 构建授权链接
-    OAuth-->>Backend: 4. 返回授权URL
-    Backend-->>Frontend: 5. 返回授权URL
+    Backend->>Backend: 3. 检查域名，生成 state 存入 Redis
+    Backend-->>Frontend: 4. 返回授权URL
+    Frontend->>Frontend: 5. 把 state 记在当前标签页
     Frontend->>OAuth: 6. 跳转到第三方授权页面
     User->>OAuth: 7. 确认授权
-    OAuth->>Frontend: 8. 回调并携带授权码
-    Frontend->>Backend: 9. 发送授权码进行登录
-    Backend->>OAuth: 10. 使用授权码获取用户信息
+    OAuth->>Frontend: 8. 回调并携带授权码和 state
+    Frontend->>Backend: 9. 核对 state 一致后，发送授权码登录
+    Backend->>OAuth: 10. 校验 state 并作废，用授权码获取用户信息
     OAuth-->>Backend: 11. 返回用户信息
     Backend->>Backend: 12. 查询绑定关系
     Backend-->>Frontend: 13. 返回登录结果
@@ -935,15 +945,17 @@ captcha:
 **第三方平台配置**:
 ```yaml
 justauth:
-  enabled: true
+  address: https://admin.example.com
+  allowed-domains: a.example.com
   type:
     github:
       client-id: your_github_client_id
       client-secret: your_github_client_secret
-      redirect-uri: http://localhost:8080/auth/social/callback/github
+      redirect-uri: ${justauth.address}/socialCallback?source=github
     wechat_enterprise:
       client-id: your_wechat_corp_id
       client-secret: your_wechat_corp_secret
+      redirect-uri: ${justauth.address}/socialCallback?source=wechat_enterprise
       agent-id: your_agent_id
 ```
 

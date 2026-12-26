@@ -121,7 +121,7 @@
       "codesRemoved": 4
     },
     "changelog.html": {
-      "reason": "补 7.13 商城下单价格与库存以后端为准（升级说明与检查项）；补 7.14 文件存储：换域名后删旧文件、直传确认核对归属；补 7.15 WebSocket 多设备跨实例推送；补 7.16 RAG 模式接入知识库检索；补 7.17 会话按用户隔离与模型参数、7.18 停用删除后退出登录"
+      "reason": "补 7.13 商城下单价格与库存以后端为准（升级说明与检查项）；补 7.14 文件存储：换域名后删旧文件、直传确认核对归属；补 7.15 WebSocket 多设备跨实例推送；补 7.16 RAG 模式接入知识库检索；补 7.17 会话按用户隔离与模型参数、7.18 停用删除后退出登录；补 7.19 第三方登录核对浏览器与域名限制"
     },
     "backend/common/websocket.html": {
       "codesRemoved": 1,
@@ -152,7 +152,8 @@
       "reason": "补向量模型配置项，注明只内置内存向量库；模型名更新，补会话按用户隔离"
     },
     "practices/features/third-party-integration.html": {
-      "reason": "AI 部分的示例换成真实接口，原示例里的 chatWithDocuments、VectorStore 并不存在；模型名更新为现在的默认模型"
+      "reason": "AI 部分的示例换成真实接口，原示例里的 chatWithDocuments、VectorStore 并不存在；模型名更新为现在的默认模型；第三方登录按现在的源码更新：域名限制、state 一次性、核对发起的浏览器",
+      "codesRemoved": 2
     },
     "backend/common/langchain4j/thinking.html": {
       "reason": "各家思考参数按模型版本重写"
@@ -177,6 +178,25 @@
     },
     "backend/modules/system/core.html": {
       "reason": "补停用用户后退出登录"
+    },
+    "backend/common/social.html": {
+      "reason": "第三方登录按现在的源码更新：域名限制、state 一次性、核对发起的浏览器",
+      "codesRemoved": 1
+    },
+    "backend/modules/system/auth.html": {
+      "reason": "第三方登录按现在的源码更新：域名限制、state 一次性、核对发起的浏览器"
+    },
+    "practices/security/auth.html": {
+      "reason": "第三方登录按现在的源码更新：域名限制、state 一次性、核对发起的浏览器"
+    },
+    "practices/backend/controller-layer.html": {
+      "reason": "第三方登录按现在的源码更新：域名限制、state 一次性、核对发起的浏览器"
+    },
+    "frontend/layout/auth-layout.html": {
+      "reason": "第三方登录按现在的源码更新：域名限制、state 一次性、核对发起的浏览器"
+    },
+    "backend/ruoyi-admin/security.html": {
+      "reason": "第三方登录按现在的源码更新：域名限制、state 一次性、核对发起的浏览器"
     }
   }
 }

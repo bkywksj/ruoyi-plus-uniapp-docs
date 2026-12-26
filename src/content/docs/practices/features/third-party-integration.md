@@ -300,7 +300,7 @@ public class PayConfigService {
 
 ### JustAuth 框架
 
-项目集成 JustAuth 框架，支持20+第三方平台的OAuth登录。
+项目集成 JustAuth 框架，支持 24 种第三方平台的 OAuth 登录。
 
 **依赖配置:**
 
@@ -308,7 +308,7 @@ public class PayConfigService {
 <dependency>
     <groupId>me.zhyd.oauth</groupId>
     <artifactId>JustAuth</artifactId>
-    <version>1.16.6</version>
+    <version>1.16.7</version>
 </dependency>
 ```
 
@@ -318,6 +318,8 @@ public class PayConfigService {
 justauth:
   # 回调地址根域名
   address: ${JUSTAUTH_ADDRESS:http://localhost}
+  # 除上面的地址外，还允许发起第三方登录的域名；多个域名共用一个回调地址时才需要填
+  allowed-domains: ${JUSTAUTH_ALLOWED_DOMAINS:}
 
   type:
     # 微信开放平台
@@ -364,156 +366,36 @@ justauth:
       redirect-uri: ${justauth.address}/socialCallback?source=alipay_wallet
 ```
 
-### 登录流程实现
+### 登录流程
 
-```java
-@RestController
-@RequestMapping("/social")
-@RequiredArgsConstructor
-public class SocialLoginController {
+框架已经实现了整个流程，填好配置就能用：
 
-    private final AuthRequestFactory authRequestFactory;
-    private final SocialUserService socialUserService;
-
-    /**
-     * 获取授权URL
-     */
-    @GetMapping("/login/{source}")
-    public R<String> login(@PathVariable String source) {
-        AuthRequest authRequest = authRequestFactory.get(source);
-        String authorizeUrl = authRequest.authorize(AuthStateUtils.createState());
-        return R.ok(authorizeUrl);
-    }
-
-    /**
-     * 第三方登录回调
-     */
-    @GetMapping("/callback")
-    public R<LoginVo> callback(@RequestParam String source,
-                                @RequestParam String code,
-                                @RequestParam String state) {
-        // 1. 获取AuthRequest
-        AuthRequest authRequest = authRequestFactory.get(source);
-
-        // 2. 获取第三方用户信息
-        AuthResponse<AuthUser> response = authRequest.login(
-            AuthCallback.builder()
-                .code(code)
-                .state(state)
-                .build()
-        );
-
-        if (!response.ok()) {
-            throw new ServiceException("第三方登录失败: " + response.getMsg());
-        }
-
-        AuthUser authUser = response.getData();
-
-        // 3. 绑定或创建本地用户
-        SysUser user = socialUserService.bindOrCreateUser(source, authUser);
-
-        // 4. 生成Token
-        String token = LoginHelper.loginByDevice(
-            new LoginUser(user.getUserId(), user.getUserName()),
-            DeviceType.PC
-        );
-
-        // 5. 返回登录信息
-        LoginVo loginVo = new LoginVo();
-        loginVo.setAccessToken(token);
-        loginVo.setUserInfo(BeanUtil.toBean(user, UserInfoVo.class));
-
-        return R.ok(loginVo);
-    }
-}
-```
+1. 前端调用 `GET /auth/socialBindUrl/{source}`，后端检查 `domain` 是否允许，生成 state 存进 Redis，返回授权地址
+2. 前端把 state 记在当前标签页（`startSocialAuth`），再跳到第三方授权页
+3. 用户同意后，第三方带着 `code` 和 `state` 回到 `/socialCallback`
+4. 回调页核对 state 是不是本页面发起的（`consumeSocialAuthState`）。不是的话，拿 state 向后端查询发起的域名：是别的允许域名就跳回去，否则停止
+5. 已登录的调用 `POST /auth/socialBind` 绑定；没登录的调用 `POST /auth/userLogin`，`authType` 传 `social`
+6. 后端校验 state，通过后立即作废，再用 `code` 换取第三方用户信息
 
 ### 用户绑定逻辑
 
-```java
-@Service
-@RequiredArgsConstructor
-public class SocialUserService {
+绑定关系存在 `sys_social` 表，用「平台 + 第三方用户编号」认人：
 
-    private final SysUserMapper userMapper;
-    private final SocialUserMapper socialUserMapper;
-
-    /**
-     * 绑定或创建用户
-     */
-    public SysUser bindOrCreateUser(String source, AuthUser authUser) {
-        // 1. 查找是否已绑定
-        SocialUser socialUser = socialUserMapper.selectOne(
-            Wrappers.<SocialUser>lambdaQuery()
-                .eq(SocialUser::getSource, source)
-                .eq(SocialUser::getUuid, authUser.getUuid())
-        );
-
-        if (socialUser != null) {
-            // 已绑定，返回本地用户
-            return userMapper.selectById(socialUser.getUserId());
-        }
-
-        // 2. 未绑定，创建新用户
-        SysUser newUser = new SysUser();
-        newUser.setUserName(generateUsername(source, authUser));
-        newUser.setNickName(authUser.getNickname());
-        newUser.setAvatar(authUser.getAvatar());
-        newUser.setEmail(authUser.getEmail());
-        newUser.setStatus("0");
-        userMapper.insert(newUser);
-
-        // 3. 创建绑定关系
-        SocialUser bind = new SocialUser();
-        bind.setUserId(newUser.getUserId());
-        bind.setSource(source);
-        bind.setUuid(authUser.getUuid());
-        bind.setAccessToken(authUser.getToken().getAccessToken());
-        bind.setExpireIn(authUser.getToken().getExpireIn());
-        bind.setRefreshToken(authUser.getToken().getRefreshToken());
-        socialUserMapper.insert(bind);
-
-        return newUser;
-    }
-}
-```
+- **已经登录**：绑定到当前用户。这个第三方账号已经绑给别人时会拒绝
+- **没登录，绑定过**：检查用户状态，正常就登录
+- **没登录，没绑定过**：默认提示先绑定。自动注册和公开注册两个开关都打开时，自动建用户并绑定；带邀请码的不受公开注册开关限制
+- **解绑**：只能解绑自己的
 
 ### Redis 状态缓存
 
+state 存在 Redis，多个实例共用，3 分钟过期。校验时取值和删除是同一步，同一个 state 只有一次能通过：
+
 ```java
-@Configuration
-public class SocialAutoConfiguration {
-
-    /**
-     * 配置OAuth认证状态缓存
-     */
-    @Bean
-    public AuthStateCache authStateCache(RedissonClient redissonClient) {
-        return new AuthStateRedisCache(redissonClient);
-    }
-}
-
-public class AuthStateRedisCache implements AuthStateCache {
-
-    private final RedissonClient redissonClient;
-    private static final String CACHE_KEY_PREFIX = "oauth:state:";
-
-    @Override
-    public void cache(String key, String value) {
-        RBucket<String> bucket = redissonClient.getBucket(CACHE_KEY_PREFIX + key);
-        bucket.set(value, 3, TimeUnit.MINUTES);
-    }
-
-    @Override
-    public String get(String key) {
-        RBucket<String> bucket = redissonClient.getBucket(CACHE_KEY_PREFIX + key);
-        return bucket.get();
-    }
-
-    @Override
-    public boolean containsKey(String key) {
-        return redissonClient.getBucket(CACHE_KEY_PREFIX + key).isExists();
-    }
+@Override
+public boolean containsKey(String key) {
+    return RedisUtils.getClient()
+        .getBucket(GlobalConstants.SOCIAL_AUTH_CODE_KEY + key)
+        .getAndDelete() != null;
 }
 ```
 
@@ -1746,8 +1628,9 @@ boolean verified = wxPayService.checkSignature(
 
 **问题原因:**
 - 回调地址配置错误
-- state参数校验失败
-- Redis缓存过期
+- state 过期（3 分钟）或已经用过，需要重新发起授权
+- 授权不是在同一个标签页里完成的
+- 当前域名不在允许范围内，要加到 `justauth.allowed-domains`
 
 **解决方案:**
 

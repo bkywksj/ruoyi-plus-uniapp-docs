@@ -491,6 +491,8 @@ permission.no.view=您没有查看数据的权限，请联系管理员添加权�
 justauth:
   # 前端外网访问地址
   address: ${JUSTAUTH_ADDRESS:http://localhost}
+  # 除上面的地址外，还允许发起第三方登录的域名
+  allowed-domains: ${JUSTAUTH_ALLOWED_DOMAINS:}
   type:
     # 微信开放平台
     wechat_open:

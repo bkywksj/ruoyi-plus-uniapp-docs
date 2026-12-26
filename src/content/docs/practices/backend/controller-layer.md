@@ -913,6 +913,10 @@ public R<String> socialBindUrl(
     if (ObjectUtil.isNull(obj)) {
         return R.fail(source + "平台账号暂不支持");
     }
+    // 授权完成后会带着授权码跳回这个域名，只允许自己的域名
+    if (StringUtils.isNotBlank(domain) && !socialProperties.isDomainAllowed(source, domain)) {
+        return R.fail("当前域名未允许使用第三方登录，请在 justauth.allowed-domains 中添加");
+    }
 
     AuthRequest authRequest = SocialUtils.getAuthRequest(source, socialProperties);
     HashMap<String, String> map = MapUtil.newHashMap();
@@ -965,8 +969,8 @@ public R<Void> socialUnbind(
     @NotNull(message = "社交绑定id不能为空")
     @PathVariable Long socialId
 ) {
-    boolean rows = socialUserService.batchDelete(List.of(socialId));
-    return rows ? R.ok() : R.fail("取消授权失败");
+    // 只能解绑自己的
+    return socialUserService.unbind(socialId, LoginHelper.getUserId()) ? R.ok() : R.fail("取消授权失败");
 }
 ```
 

@@ -199,38 +199,36 @@ public void sendSmsCode(String phoneNumber) {
 ### 配置
 
 ```yaml
-social:
-  enabled: true
+justauth:
+  address: ${JUSTAUTH_ADDRESS}
+  # 多个域名共用一个回调地址时，填其他域名
+  allowed-domains: ${JUSTAUTH_ALLOWED_DOMAINS:}
   type:
     github:
       client-id: ${GITHUB_CLIENT_ID}
       client-secret: ${GITHUB_CLIENT_SECRET}
-      redirect-uri: ${APP_DOMAIN}/auth/social/callback/github
+      redirect-uri: ${justauth.address}/socialCallback?source=github
     wechat_open:
       client-id: ${WECHAT_APP_ID}
       client-secret: ${WECHAT_APP_SECRET}
-      redirect-uri: ${APP_DOMAIN}/auth/social/callback/wechat_open
+      redirect-uri: ${justauth.address}/socialCallback?source=wechat_open
 ```
 
 ### 回调处理
 
-```java
-@SaIgnore
-@GetMapping("/social/callback/{source}")
-public R<AuthTokenVo> socialCallback(@PathVariable String source,
-                                      @RequestParam String code,
-                                      @RequestParam String state) {
-    // 获取第三方用户信息
-    AuthResponse<AuthUser> response = SocialUtils.loginAuth(source, code, state, socialProperties);
-    if (!response.ok()) {
-        return R.fail(response.getMsg());
-    }
+第三方回调的是前端页面 `/socialCallback`，核对通过后才调用后端：
 
-    // 登录或注册
-    AuthTokenVo token = loginService.socialLogin(response.getData(), tenantId, inviteCode);
-    return R.ok(token);
+```typescript
+// 不是本页面发起的：可能是别的域名发起、共用回调地址，跳回去；否则拒绝
+if (!consumeSocialAuthState(params.state)) {
+  if (await returnToOriginDomain(params.state)) {
+    return
+  }
+  throw new Error('登录请求不是从当前页面发起的，或已经处理过，请重新操作')
 }
 ```
+
+后端再校验一次 state，通过后立即作废。跳回哪个域名由后端按 state 给出，不要从地址栏里的 state 解析，那是可以伪造的。
 
 ---
 
@@ -521,5 +519,6 @@ System.out.println("角色列表: " + StpUtil.getRoleList());
 
 **检查项：**
 - 回调地址配置是否正确
-- State 参数是否匹配
+- 是否在 3 分钟内、同一个标签页里完成授权，state 只能用一次
+- 当前域名是否在允许范围内（`justauth.allowed-domains`）
 - 授权是否被用户拒绝

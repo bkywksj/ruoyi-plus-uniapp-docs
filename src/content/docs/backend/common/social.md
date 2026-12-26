@@ -1,18 +1,19 @@
 ---
 title: "社交登录 (social)"
-description: "社会化登录模块（ruoyi-common-social）是基于 RuoYi-Plus 框架的第三方平台账号认证与登录功能模块。该模块基于 JustAuth 框架构建，提供统一的社交平台登录认证接口，支持 30+ 种主流社交平台的 OAuth2.0 认证流程，并扩展实现了 MaxKey、TopIAM…"
+description: "社会化登录模块（ruoyi-common-social）是基于 RuoYi-Plus 框架的第三方平台账号认证与登录功能模块。该模块基于 JustAuth 框架构建，提供统一的社交平台登录认证接口，支持 24 种社交平台的 OAuth2.0 认证流程，并扩展实现了 MaxKey、TopIAM…"
 ---
 # 社交登录 (social)
 
 ## 模块概述
 
-社会化登录模块（ruoyi-common-social）是基于 RuoYi-Plus 框架的第三方平台账号认证与登录功能模块。该模块基于 JustAuth 框架构建，提供统一的社交平台登录认证接口，支持 30+ 种主流社交平台的 OAuth2.0 认证流程，并扩展实现了 MaxKey、TopIAM、Gitea 等企业级身份认证平台的集成。
+社会化登录模块（ruoyi-common-social）是基于 RuoYi-Plus 框架的第三方平台账号认证与登录功能模块。该模块基于 JustAuth 框架构建，提供统一的社交平台登录认证接口，支持 24 种社交平台的 OAuth2.0 认证流程，并扩展实现了 MaxKey、TopIAM、Gitea 等企业级身份认证平台的集成。
 
 **核心特性：**
 
 - **统一认证接口** - 通过 SocialUtils 工具类提供统一的第三方登录 API
-- **多平台支持** - 支持国内外 30+ 种社交平台和企业认证系统
-- **状态缓存** - 基于 Redis 的 OAuth 状态缓存，有效防止 CSRF 攻击
+- **多平台支持** - 内置 24 种社交平台和企业认证系统
+- **状态缓存** - state 存在 Redis，3 分钟过期，只能用一次
+- **域名限制** - 只允许自己的域名发起第三方登录
 - **自动配置** - Spring Boot 自动配置，开箱即用
 - **可扩展性** - 支持自定义扩展新的认证平台
 
@@ -53,7 +54,7 @@ ruoyi-common-social/
 |------|------|
 | `SocialAutoConfiguration` | 自动配置类，注册 AuthStateCache Bean |
 | `SocialUtils` | 核心工具类，提供统一的认证入口 |
-| `AuthRedisStateCache` | Redis 状态缓存实现，防止 CSRF 攻击 |
+| `AuthRedisStateCache` | Redis 状态缓存实现，校验通过后立即作废 |
 | `SocialProperties` | 配置属性映射，读取 justauth 前缀配置 |
 | `SocialLoginConfigProperties` | 单个平台的配置属性类 |
 
@@ -136,6 +137,13 @@ public class SocialUtils {
         callback.setCode(code);
         callback.setState(state);
         return authRequest.login(callback);
+    }
+
+    /**
+     * 判断 state 是否由本系统生成且还没用过（只查看，不作废）
+     */
+    public static boolean isStateValid(String state) {
+        return ObjectUtil.isNotNull(STATE_CACHE.get(state));
     }
 
     /**
@@ -254,11 +262,13 @@ public class AuthRedisStateCache implements AuthStateCache {
     }
 
     /**
-     * 检查缓存键是否存在且未过期
+     * 校验 state，通过后立即作废
      */
     @Override
     public boolean containsKey(String key) {
-        return RedisUtils.hasKey(GlobalConstants.SOCIAL_AUTH_CODE_KEY + key);
+        return RedisUtils.getClient()
+            .getBucket(GlobalConstants.SOCIAL_AUTH_CODE_KEY + key)
+            .getAndDelete() != null;
     }
 }
 ```
@@ -268,8 +278,11 @@ public class AuthRedisStateCache implements AuthStateCache {
 | 配置项 | 值 | 说明 |
 |-------|-----|------|
 | 缓存前缀 | `GlobalConstants.SOCIAL_AUTH_CODE_KEY` | 统一前缀标识 |
-| 缓存格式 | `social_auth_code:{state}` | Redis Key 格式 |
+| 缓存格式 | `social_auth_codes:{state}` | 前面还有全局前缀 |
 | 默认过期时间 | 3 分钟 | 可通过重载方法自定义 |
+| 使用次数 | 1 次 | 取值和删除是同一步，并发提交也只有一次能通过 |
+
+JustAuth 只在校验 state 时调用 `containsKey`，所以作废放在这里。只想看 state 是否有效、不作废时，用 `SocialUtils.isStateValid(state)`。
 
 ## 配置属性
 
@@ -279,7 +292,6 @@ public class AuthRedisStateCache implements AuthStateCache {
 
 ```java
 @Data
-@Component
 @ConfigurationProperties(prefix = "justauth")
 public class SocialProperties {
 
@@ -288,9 +300,17 @@ public class SocialProperties {
      * key: 登录类型（如：wechat_enterprise、github等）
      * value: 对应的登录配置
      */
-    private Map<String, SocialLoginConfigProperties> type;
+    private Map<String, SocialLoginConfigProperties> type = new LinkedHashMap<>();
+
+    /**
+     * 除回调地址所在域名外，还允许发起第三方登录的域名
+     * 支持 *.example.com，不写端口
+     */
+    private List<String> allowedDomains = new ArrayList<>();
 }
 ```
+
+发起授权时，`isDomainAllowed(source, domain)` 检查 `domain` 是不是该平台回调地址所在的域名，或在 `allowedDomains` 里，端口不参与比较。都不是就拒绝，因为授权码会跟着跳转带到这个域名。
 
 ### SocialLoginConfigProperties
 
@@ -815,12 +835,16 @@ public abstract class AbstractAuthWeChatEnterpriseRequest extends AuthDefaultReq
 
 ```yaml
 justauth:
+  # 前端外网访问地址
+  address: https://admin.example.com
+  # 除上面的地址外，还允许发起第三方登录的域名；多个域名共用一个回调地址时才需要填
+  allowed-domains: a.example.com,*.tenant.example.com
   type:
     # GitHub 配置
     github:
       client-id: your_github_client_id
       client-secret: your_github_client_secret
-      redirect-uri: http://localhost:8080/auth/callback/github
+      redirect-uri: ${justauth.address}/socialCallback?source=github
       scopes:
         - user:email
         - read:user
@@ -829,40 +853,40 @@ justauth:
     gitee:
       client-id: your_gitee_client_id
       client-secret: your_gitee_client_secret
-      redirect-uri: http://localhost:8080/auth/callback/gitee
+      redirect-uri: ${justauth.address}/socialCallback?source=gitee
 
     # 企业微信配置
     wechat_enterprise:
       client-id: your_corp_id
       client-secret: your_corp_secret
-      redirect-uri: http://localhost:8080/auth/callback/wechat_enterprise
+      redirect-uri: ${justauth.address}/socialCallback?source=wechat_enterprise
       agent-id: your_agent_id
 
     # 钉钉配置
     dingtalk:
       client-id: your_dingtalk_client_id
       client-secret: your_dingtalk_client_secret
-      redirect-uri: http://localhost:8080/auth/callback/dingtalk
+      redirect-uri: ${justauth.address}/socialCallback?source=dingtalk
 
     # 支付宝配置
     alipay_wallet:
       client-id: your_alipay_app_id
       client-secret: your_alipay_private_key
-      redirect-uri: http://your-domain.com/auth/callback/alipay_wallet
+      redirect-uri: ${justauth.address}/socialCallback?source=alipay_wallet
       alipay-public-key: your_alipay_public_key
 
     # MaxKey 配置
     maxkey:
       client-id: your_maxkey_client_id
       client-secret: your_maxkey_client_secret
-      redirect-uri: http://localhost:8080/auth/callback/maxkey
+      redirect-uri: ${justauth.address}/socialCallback?source=maxkey
       server-url: https://your-maxkey-server.com
 
     # TopIAM 配置
     topiam:
       client-id: your_topiam_client_id
       client-secret: your_topiam_client_secret
-      redirect-uri: http://localhost:8080/auth/callback/topiam
+      redirect-uri: ${justauth.address}/socialCallback?source=topiam
       server-url: https://your-topiam-server.com
       scopes:
         - openid
@@ -873,7 +897,7 @@ justauth:
     gitea:
       client-id: your_gitea_client_id
       client-secret: your_gitea_client_secret
-      redirect-uri: http://localhost:8080/auth/callback/gitea
+      redirect-uri: ${justauth.address}/socialCallback?source=gitea
       server-url: https://your-gitea-server.com
 ```
 
@@ -883,7 +907,7 @@ justauth:
 |------|------|------|------|
 | `client-id` | String | 是 | 应用ID/客户端ID |
 | `client-secret` | String | 是 | 应用密钥/客户端密钥 |
-| `redirect-uri` | String | 是 | 授权回调地址 |
+| `redirect-uri` | String | 是 | 授权回调地址，指向前端的 `/socialCallback?source=平台标识` |
 | `scopes` | `List<String>` | 否 | OAuth 授权范围 |
 | `agent-id` | String | 否 | 企业微信应用ID |
 | `server-url` | String | 否 | 自建服务器地址（MaxKey/TopIAM/Gitea） |
@@ -892,98 +916,29 @@ justauth:
 
 ## 使用示例
 
-### 基础用法
-
-```java
-@RestController
-@RequestMapping("/auth")
-public class AuthController {
-
-    @Autowired
-    private SocialProperties socialProperties;
-
-    /**
-     * 获取授权 URL
-     */
-    @GetMapping("/authorize/{source}")
-    public String authorize(@PathVariable String source) {
-        AuthRequest authRequest = SocialUtils.getAuthRequest(source, socialProperties);
-        return authRequest.authorize(AuthStateUtils.createState());
-    }
-
-    /**
-     * 登录回调处理
-     */
-    @GetMapping("/callback/{source}")
-    public AuthResponse<AuthUser> login(
-            @PathVariable String source,
-            @RequestParam String code,
-            @RequestParam String state) {
-        return SocialUtils.loginAuth(source, code, state, socialProperties);
-    }
-}
-```
+框架自带的 `AuthController` 和前端回调页已经实现了整个流程，填好平台配置就能用。
 
 ### 完整登录流程
 
-```java
-@RestController
-@RequestMapping("/social")
-@RequiredArgsConstructor
-public class SocialLoginController {
+1. 前端调用 `GET /auth/socialBindUrl/{source}`，后端检查 `domain` 是否允许，生成 state 存进 Redis，返回授权地址
+2. 前端把 state 记在当前标签页（`startSocialAuth`），再跳到第三方授权页
+3. 用户同意后，第三方带着 `code` 和 `state` 回到 `/socialCallback`
+4. 回调页核对 state 是不是本页面发起的（`consumeSocialAuthState`）。不是的话，拿 state 向后端查询发起的域名：是别的允许域名就跳回去，否则停止
+5. 已登录的调用 `POST /auth/socialBind` 绑定；没登录的调用 `POST /auth/userLogin`，`authType` 传 `social`
+6. 后端校验 state，通过后立即作废，再用 `code` 换取第三方用户信息
 
-    private final SocialProperties socialProperties;
-    private final ISysUserService userService;
+### 前端发起授权
 
-    /**
-     * 生成授权 URL
-     */
-    @GetMapping("/render/{source}")
-    public R<String> renderAuth(@PathVariable String source) {
-        try {
-            AuthRequest authRequest = SocialUtils.getAuthRequest(source, socialProperties);
-            String authorizeUrl = authRequest.authorize(AuthStateUtils.createState());
-            return R.ok(authorizeUrl);
-        } catch (AuthException e) {
-            return R.fail(e.getMessage());
-        }
-    }
+登录页、注册页和个人中心都用这个写法：
 
-    /**
-     * 处理回调
-     */
-    @GetMapping("/callback/{source}")
-    public R<LoginVo> callback(
-            @PathVariable String source,
-            @RequestParam String code,
-            @RequestParam String state) {
-        try {
-            AuthResponse<AuthUser> response = SocialUtils.loginAuth(
-                source, code, state, socialProperties);
+```typescript
+import { socialBindUrl } from '@/api/system/auth/authApi'
+import { startSocialAuth } from '@/utils/socialAuth'
 
-            if (!response.ok()) {
-                return R.fail("认证失败：" + response.getMsg());
-            }
-
-            AuthUser authUser = response.getData();
-
-            // 查询或创建用户
-            SysUser user = userService.selectUserBySocialId(
-                source, authUser.getUuid());
-
-            if (user == null) {
-                // 创建新用户或返回绑定页面
-                return R.fail("用户未绑定，请先绑定账号");
-            }
-
-            // 执行登录
-            String token = loginService.socialLogin(user);
-            return R.ok(new LoginVo(token));
-
-        } catch (AuthException e) {
-            return R.fail(e.getMessage());
-        }
-    }
+const [err, url] = await socialBindUrl('gitee')
+if (!err) {
+  // 记下 state 再跳转，回调页要用它核对
+  startSocialAuth(url)
 }
 ```
 
@@ -996,7 +951,7 @@ public class SocialLoginController {
 justauth:
   type:
     github:
-      redirect-uri: https://your-domain.com/auth/callback/github
+      redirect-uri: https://your-domain.com/socialCallback?source=github
 ```
 
 ### 2. 异常处理
@@ -1048,12 +1003,17 @@ public class SocialBindService {
 
 ### 2. state 参数验证失败
 
-**问题原因：** state 缓存过期或 Redis 连接异常
+**问题原因：** state 过期、已经用过，或 Redis 连接异常
 
 **解决方案：**
 - 检查 Redis 连接是否正常
 - 确认授权操作在 3 分钟内完成
-- 检查是否有多实例部署导致的缓存不一致
+- 同一个 state 只能用一次，刷新回调页会失败，需要重新发起授权
+- 多实例部署时，确认各实例连的是同一个 Redis
+
+提示「登录请求不是从当前页面发起的」时，检查跳转前有没有调用 `startSocialAuth`，以及授权是不是在同一个标签页里完成。
+
+提示「当前域名未允许使用第三方登录」时，把该域名加到 `justauth.allowed-domains`。
 
 ### 3. 支付宝回调地址限制
 

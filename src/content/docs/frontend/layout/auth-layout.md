@@ -391,7 +391,9 @@ const REDIRECT_DELAY = 2000        // 重定向延迟（毫秒）
 const DEFAULT_TENANT_ID = '000000' // 默认租户ID
 ```
 
-流程是：解析 `code` / `state` / `source` 三个 query 参数 → `state` 是 base64 编码的状态对象，解出其中的租户信息 → 换取登录态 → 延迟跳转。
+流程是：解析 `code` / `state` / `source` 三个 query 参数 → `state` 是 base64 编码的状态对象，解出其中的租户信息 → 核对 `state` 是不是当前标签页发起的 → 换取登录态 → 延迟跳转。
+
+发起授权时用 `startSocialAuth(url)` 跳转，它会先把 `state` 记在会话缓存里；回调页用 `consumeSocialAuthState(state)` 核对，核对一次就作废。对不上时，先向后端查询发起授权的域名，是别的允许域名就跳回去，否则提示重新操作。这样打开别人发来的回调链接，不会登录也不会绑定。
 
 留 2 秒延迟是为了让用户看清结果提示（成功或失败），直接跳转会让人不知道刚才发生了什么。
 
