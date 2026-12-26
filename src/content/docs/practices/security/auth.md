@@ -224,7 +224,9 @@ if (!consumeSocialAuthState(params.state)) {
   if (await returnToOriginDomain(params.state)) {
     return
   }
-  throw new Error('登录请求不是从当前页面发起的，或已经处理过，请重新操作')
+  // 网站刚更新时，浏览器可能还在用缓存的旧登录页，先换成最新的
+  await refreshLoginPage()
+  throw new Error('页面刚更新过，或这次登录不是从当前页面发起的，请重新登录一次')
 }
 ```
 

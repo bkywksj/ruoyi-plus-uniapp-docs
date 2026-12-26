@@ -1011,7 +1011,19 @@ public class SocialBindService {
 - 同一个 state 只能用一次，刷新回调页会失败，需要重新发起授权
 - 多实例部署时，确认各实例连的是同一个 Redis
 
-提示「登录请求不是从当前页面发起的」时，检查跳转前有没有调用 `startSocialAuth`，以及授权是不是在同一个标签页里完成。
+提示「页面刚更新过，或这次登录不是从当前页面发起的」时：
+
+- 网站刚更新，浏览器还在用缓存的旧登录页：回调页会自动换成最新的，再登录一次即可
+- 再登录一次还是这样：检查跳转前有没有调用 `startSocialAuth`，以及授权是不是在同一个标签页里完成
+
+建议让 nginx 每次都检查网页入口有没有新版，更新后重新打开网页就是新版：
+
+```nginx
+location = /index.html {
+    root   /usr/share/nginx/html;
+    add_header Cache-Control "no-cache";
+}
+```
 
 提示「当前域名未允许使用第三方登录」时，把该域名加到 `justauth.allowed-domains`。
 

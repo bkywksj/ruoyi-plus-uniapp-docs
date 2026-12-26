@@ -1206,6 +1206,7 @@ LangChain4j 完成 **0.35.0 → 1.14.1** 大版本升级，全面支持大模型
 
 | 检查项 | 说明 |
 |--------|------|
+| 更新前就打开着网站的用户 | 旧登录页不会记下 state，第一次第三方登录会提示重新登录，再登录一次即可。建议给 nginx 的 `/index.html` 加上 `Cache-Control: no-cache`，写法见 `script/docker/nginx/conf/nginx.conf` |
 | 多个域名共用一个回调地址 | 把其他域名填进 `justauth.allowed-domains`（生产配置可用环境变量 `JUSTAUTH_ALLOWED_DOMAINS`），否则这些域名不能发起第三方登录 |
 | 自己写的第三方登录按钮 | 拿到授权地址后，用 `startSocialAuth(url)` 跳转，不要直接改 `window.location.href` |
 | 自己写的客户端或回调页 | 同一个 state 只能提交一次，失败后要重新发起授权 |
