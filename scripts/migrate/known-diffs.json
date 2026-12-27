@@ -90,7 +90,7 @@
       "reason": "产品矩阵补 AgileCast、StoryLoom、AI 标书工作站三张卡（2026-12-24）"
     },
     "products.html": {
-      "reason": "Officia 卡片「八大能力」改为十大（补 1.1.6 新增的 Ofd 与在线编辑 Editor），与 officia.ruoyi.plus 一致；补 AgileCast、StoryLoom、AI 标书工作站（2026-12-24）"
+      "reason": "Officia 卡片「八大能力」改为十大（补 1.1.6 新增的 Ofd 与在线编辑 Editor），与 officia.ruoyi.plus 一致；补 AgileCast、StoryLoom、AI 标书工作站（2026-12-24）；智码试用期改为 14 天（2026-12-27）"
     },
     "backend/architecture/overview.html": {
       "reason": "删除「微服务部署」（Gateway + Nacos 配置示例）：项目暂无微服务规划",

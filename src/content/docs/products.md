@@ -39,7 +39,7 @@ description: "抓蛙师出品 — 覆盖智能编程、凭据安全、服务器�
   slogan="给 Claude Code、Codex、Gemini CLI 一个统一的家"
   description="内置真实PTY伪终端，CLI原生运行，不拦截、不修改、不转发任何API请求，零额外开销。像浏览器一样管理AI对话，按项目分组、收藏标记、颜色区分。"
   theme="purple"
-  badge="30天免费"
+  badge="14天免费"
   :highlights="[
     '多标签会话管理：按项目分组、收藏标记、颜色区分、模糊搜索',
     '多账号完全隔离：独立登录凭据、API Key、会话记录和数据库',
