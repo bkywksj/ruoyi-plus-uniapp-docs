@@ -320,26 +320,7 @@ public class AiStreamService {
 
 ### 5. WebSocket 实时聊天
 
-前端通过 WebSocket 连接实现实时 AI 聊天：
-
-```javascript
-// 前端 WebSocket 连接
-const ws = new WebSocket('ws://localhost:8080/ws');
-
-// 发送消息
-ws.send(JSON.stringify({
-  type: 'ai_chat',
-  content: '你好，请介绍一下自己'
-}));
-
-// 接收 AI 响应
-ws.onmessage = (event) => {
-  const data = JSON.parse(event.data);
-  console.log('AI:', data.content);
-};
-```
-
-后端 WebSocket 处理器已自动配置，无需额外编码。
+PC 端用 [useAiChatStore](/frontend/stores/ai-chat-store)，不用自己连接 WebSocket。其他客户端按下面的「WebSocket 集成」收发消息。
 
 ## 模型提供商
 
@@ -907,360 +888,83 @@ chatService.clearSession(sessionId, userId);
 
 ### StreamChatHandler
 
-`StreamChatHandler` 实现 langchain4j 1.x 的 `StreamingChatResponseHandler` 接口，处理流式响应。1.x 把回调拆为推理增量 `onPartialThinking`、正文增量 `onPartialResponse` 与完成回调 `onCompleteResponse`：
+`StreamChatHandler` 接收模型的流式回调，转成 `AiChatResponse` 推送：
+
+| 回调 | 推送的内容 |
+|------|-----------|
+| `onPartialThinking` | `phase=thinking`，`reasoningContent` 是本次思考增量 |
+| `onPartialResponse` | `phase=content`，`content` 是本次正文增量 |
+| `onToolCall` | `phase=tool`，`toolName` 是即将调用的 MCP 工具 |
+| `onCompleteResponse` | `finished=true`，带 `tokenUsage` |
+| `onError` | `finished=true`，`error` 是可以给用户看的提示，原文只进日志 |
+| `stop` | `finished=true`、`stopped=true`，之后不再推送 |
+
+结束消息只有一条，而且一定是最后一条。回答成功或中途停止时才写入会话历史，出错时不写。
+
+### 中途停止
+
+`streamChat` 传入 `StreamControl`，用户点停止或对方断开时调用 `stop()`：
 
 ```java
-@Slf4j
-public class StreamChatHandler implements StreamingChatResponseHandler {
+StreamControl control = new StreamControl();
+chatService.streamChat(request, control, response -> { /* 推送给用户 */ });
 
-    private final String messageId;
-    private final String sessionId;
-    private final Consumer<AiChatResponse> responseConsumer;
-    private final StringBuilder fullContent = new StringBuilder();
-    private final long startTime = System.currentTimeMillis();
-
-    public StreamChatHandler(
-        String messageId,
-        String sessionId,
-        Consumer<AiChatResponse> responseConsumer
-    ) {
-        this.messageId = messageId;
-        this.sessionId = sessionId;
-        this.responseConsumer = responseConsumer;
-    }
-
-    /**
-     * 处理推理 / 思考增量（仅推理模型 + enableThinking=true 时触发）
-     */
-    @Override
-    public void onPartialThinking(PartialThinking partialThinking) {
-        if (partialThinking == null || partialThinking.text() == null) {
-            return;
-        }
-
-        AiChatResponse response = AiChatResponse.builder()
-            .messageId(messageId)
-            .sessionId(sessionId)
-            .reasoningContent(partialThinking.text())
-            .phase(AiChatResponse.Phase.THINKING)
-            .finished(false)
-            .build();
-
-        responseConsumer.accept(response);
-    }
-
-    /**
-     * 处理正文增量
-     */
-    @Override
-    public void onPartialResponse(String partialResponse) {
-        fullContent.append(partialResponse);
-
-        AiChatResponse response = AiChatResponse.builder()
-            .messageId(messageId)
-            .sessionId(sessionId)
-            .content(partialResponse)
-            .phase(AiChatResponse.Phase.CONTENT)
-            .finished(false)
-            .build();
-
-        responseConsumer.accept(response);
-    }
-
-    /**
-     * 处理完成
-     */
-    @Override
-    public void onCompleteResponse(ChatResponse response) {
-        long responseTime = System.currentTimeMillis() - startTime;
-
-        AiChatResponse finalResponse = AiChatResponse.builder()
-            .messageId(messageId)
-            .sessionId(sessionId)
-            .content(fullContent.toString())
-            .tokenUsage(convertTokenUsage(response.tokenUsage()))
-            .responseTime(responseTime)
-            .finished(true)
-            .build();
-
-        responseConsumer.accept(finalResponse);
-
-        log.info("Stream chat completed, messageId: {}, tokens: {}, time: {}ms",
-            messageId,
-            response.tokenUsage() != null ? response.tokenUsage().totalTokenCount() : 0,
-            responseTime);
-    }
-
-    /**
-     * 处理错误
-     */
-    @Override
-    public void onError(Throwable error) {
-        log.error("Stream chat error, messageId: {}", messageId, error);
-
-        AiChatResponse errorResponse = AiChatResponse.builder()
-            .messageId(messageId)
-            .sessionId(sessionId)
-            .error(error.getMessage())
-            .finished(true)
-            .build();
-
-        responseConsumer.accept(errorResponse);
-    }
-
-    /**
-     * 转换Token使用统计
-     */
-    private TokenUsageInfo convertTokenUsage(TokenUsage tokenUsage) {
-        if (tokenUsage == null) {
-            return null;
-        }
-
-        return TokenUsageInfo.builder()
-            .inputTokens(tokenUsage.inputTokenCount())
-            .outputTokens(tokenUsage.outputTokenCount())
-            .totalTokens(tokenUsage.totalTokenCount())
-            .build();
-    }
-}
+// 另一个线程里
+control.stop();
 ```
+
+停止后 DeepSeek、OpenAI、Claude、Ollama 会断开和模型的连接。通义千问的依赖库不支持断开：页面立即停止，但模型那边仍会生成完并计费。
 
 ### SSE 流式端点
 
-```java
-@RestController
-@RequestMapping("/api/ai")
-@RequiredArgsConstructor
-public class AiChatController {
+框架自带 `POST /common/ai/chat/streamChat`，请求体是 `ChatRequest`，登录后可用。每条 `data` 是一个 `AiChatResponse`：
 
-    private final ChatService chatService;
+```text
+id:b506d5ce...
+data:{"sessionId":"994c847e...","messageId":"b506d5ce...","content":"你好，","phase":"content","finished":false}
 
-    /**
-     * SSE 流式对话
-     */
-    @PostMapping(value = "/chat/stream", produces = MediaType.TEXT_EVENT_STREAM_VALUE)
-    public Flux<ServerSentEvent<ChatResponse>> streamChat(@RequestBody ChatRequest request) {
-        return Flux.create(sink -> {
-            request.setStream(true);
-
-            chatService.streamChat(request, response -> {
-                sink.next(ServerSentEvent.<ChatResponse>builder()
-                    .data(response)
-                    .build());
-
-                if (Boolean.TRUE.equals(response.getFinished())) {
-                    sink.complete();
-                }
-            });
-        });
-    }
-}
+id:b506d5ce...
+data:{"sessionId":"994c847e...","messageId":"b506d5ce...","content":"","finished":true,"tokenUsage":{"promptTokens":12,"completionTokens":28,"totalTokens":40}}
 ```
+
+- 不传 `sessionId` 会自动生成，接着聊时把返回的 `sessionId` 带上
+- 出错时返回 `finished=true` 和 `error`，要先看 `error`
+- 对方断开或超过 5 分钟，后端会停止这次回答
+- 浏览器的 `EventSource` 只能发 GET，要用 `fetch` 读取
 
 ## WebSocket 集成
 
-### AiChatMessageProcessor
+`AiChatMessageProcessor` 处理 AI 聊天消息，开启 `websocket.enabled` 后自动生效，不用写代码。
 
-`AiChatMessageProcessor` 实现 `MessageProcessor` 接口，处理 WebSocket AI 聊天消息：
-
-```java
-@Component
-@RequiredArgsConstructor
-@Slf4j
-public class AiChatMessageProcessor implements MessageProcessor {
-
-    private final ChatService chatService;
-    private final LangChain4jProperties properties;
-
-    /**
-     * 支持的消息类型
-     */
-    @Override
-    public boolean support(String type) {
-        return "ai_chat".equalsIgnoreCase(type);
-    }
-
-    /**
-     * 处理消息
-     */
-    @Override
-    public void process(WebSocketSession session, WebSocketMessage message) {
-        if (!properties.getEnabled()) {
-            sendErrorMessage(session, "AI功能未启用");
-            return;
-        }
-
-        try {
-            // 解析请求
-            ChatRequest request = parseRequest(message);
-            String sessionId = getSessionId(session, request);
-            request.setSessionId(sessionId);
-
-            // 判断是否流式
-            if (Boolean.TRUE.equals(request.getStream())) {
-                handleStreamChat(session, request);
-            } else {
-                handleSyncChat(session, request);
-            }
-        } catch (Exception e) {
-            log.error("AI chat processing error", e);
-            sendErrorMessage(session, "处理失败: " + e.getMessage());
-        }
-    }
-
-    /**
-     * 处理流式对话
-     */
-    private void handleStreamChat(WebSocketSession session, ChatRequest request) {
-        String sessionId = request.getSessionId();
-        AtomicBoolean isFirstChunk = new AtomicBoolean(true);
-
-        chatService.streamChat(request, response -> {
-            try {
-                if (isFirstChunk.getAndSet(false)) {
-                    // 发送开始消息
-                    sendStartMessage(session, sessionId, response.getMessageId());
-                }
-
-                if (Boolean.TRUE.equals(response.getFinished())) {
-                    // 发送完成消息
-                    sendCompleteMessage(session, sessionId, response);
-                } else {
-                    // 发送流式内容
-                    sendStreamMessage(session, sessionId, response);
-                }
-            } catch (Exception e) {
-                log.error("Failed to send WebSocket message", e);
-            }
-        });
-    }
-
-    /**
-     * 处理同步对话
-     */
-    private void handleSyncChat(WebSocketSession session, ChatRequest request) {
-        AiChatResponse response = chatService.chat(request);
-        sendChatResponse(session, response);
-    }
-
-    /**
-     * 发送开始消息
-     */
-    private void sendStartMessage(WebSocketSession session, String sessionId, String messageId) {
-        Map<String, Object> data = new HashMap<>();
-        data.put("type", "ai_chat_start");
-        data.put("sessionId", sessionId);
-        data.put("messageId", messageId);
-        sendMessage(session, data);
-    }
-
-    /**
-     * 发送流式消息
-     */
-    private void sendStreamMessage(WebSocketSession session, String sessionId, AiChatResponse response) {
-        Map<String, Object> data = new HashMap<>();
-        data.put("type", "ai_chat_stream");
-        data.put("sessionId", sessionId);
-        data.put("messageId", response.getMessageId());
-        data.put("content", response.getContent());
-        sendMessage(session, data);
-    }
-
-    /**
-     * 发送完成消息
-     */
-    private void sendCompleteMessage(WebSocketSession session, String sessionId, AiChatResponse response) {
-        Map<String, Object> data = new HashMap<>();
-        data.put("type", "ai_chat_complete");
-        data.put("sessionId", sessionId);
-        data.put("messageId", response.getMessageId());
-        data.put("content", response.getContent());
-        data.put("tokenUsage", response.getTokenUsage());
-        data.put("responseTime", response.getResponseTime());
-        sendMessage(session, data);
-    }
-
-    /**
-     * 发送错误消息
-     */
-    private void sendErrorMessage(WebSocketSession session, String error) {
-        Map<String, Object> data = new HashMap<>();
-        data.put("type", "ai_chat_error");
-        data.put("error", error);
-        sendMessage(session, data);
-    }
-}
-```
-
-### 前端 WebSocket 集成
+### 客户端发送
 
 ```typescript
-// WebSocket AI 聊天客户端
-class AiChatClient {
-  private ws: WebSocket;
-  private messageCallback: (response: ChatResponse) => void;
-
-  constructor(url: string) {
-    this.ws = new WebSocket(url);
-    this.setupListeners();
-  }
-
-  private setupListeners() {
-    this.ws.onmessage = (event) => {
-      const data = JSON.parse(event.data);
-
-      switch (data.type) {
-        case 'ai_chat_start':
-          console.log('AI开始响应', data.messageId);
-          break;
-        case 'ai_chat_stream':
-          this.messageCallback?.({
-            content: data.content,
-            finished: false
-          });
-          break;
-        case 'ai_chat_complete':
-          this.messageCallback?.({
-            content: data.content,
-            tokenUsage: data.tokenUsage,
-            responseTime: data.responseTime,
-            finished: true
-          });
-          break;
-        case 'ai_chat_error':
-          console.error('AI错误', data.error);
-          break;
-      }
-    };
-  }
-
-  chat(message: string, stream: boolean = true): void {
-    this.ws.send(JSON.stringify({
-      type: 'ai_chat',
-      content: message,
-      stream
-    }));
-  }
-
-  onMessage(callback: (response: ChatResponse) => void) {
-    this.messageCallback = callback;
-  }
+// 提问。只有 type 和 message 必填
+{
+  type: 'ai_chat',
+  sessionId: 'session-xxx',
+  message: '你好',
+  provider: 'deepseek',
+  systemPrompt: '你是一个助手',
+  temperature: 0.7,
+  maxTokens: 2048,
+  dropLastRounds: 1 // 先去掉历史里最后 1 轮再提问，用于重新生成、修改后重发
 }
 
-// 使用示例
-const client = new AiChatClient('ws://localhost:8080/ws');
-
-client.onMessage((response) => {
-  if (response.finished) {
-    console.log('完整回复:', response.content);
-    console.log('Token使用:', response.tokenUsage);
-  } else {
-    process.stdout.write(response.content);
-  }
-});
-
-client.chat('介绍一下Spring Boot');
+// 停止回答，只能停止同一个连接发起的
+{ type: 'ai_chat_stop', sessionId: 'session-xxx' }
 ```
+
+### 服务端推送
+
+```typescript
+{ type: 'ai_chat_start', sessionId, messageId }
+{ type: 'ai_chat_stream', sessionId, messageId, phase: 'content', content: '你好' } // 增量，多次
+{ type: 'ai_chat_complete', sessionId, messageId, tokenUsage, stopped } // 中途停止时 stopped 为 true
+{ type: 'ai_chat_error', sessionId, error }
+```
+
+连接断开时后端会停止正在进行的回答，已经生成的部分会存进历史。
 
 ## API 参考
 
@@ -1284,6 +988,12 @@ public class ChatRequest {
      */
     @NotBlank(message = "消息内容不能为空")
     private String message;
+
+    /**
+     * 先去掉历史里最后几轮问答再提问，用于重新生成、修改后重发
+     * 这次没有回答成功时历史不变
+     */
+    private Integer dropLastRounds;
 
     /**
      * 对话模式
@@ -1382,6 +1092,11 @@ public class AiChatResponse {
     private Boolean finished;
 
     /**
+     * 是否中途停止，这时 finished 也是 true
+     */
+    private Boolean stopped;
+
+    /**
      * Token使用统计
      */
     private TokenUsageInfo tokenUsage;
@@ -1397,7 +1112,7 @@ public class AiChatResponse {
     private List<DocumentReference> references;
 
     /**
-     * 错误信息
+     * 错误提示，可以直接给用户看
      */
     private String error;
 
@@ -1836,33 +1551,13 @@ public class ContentModerator {
 
 ## 前端集成
 
-### AAiChat 组件
+### AI 聊天窗口
 
-框架提供了完整的 AI 聊天组件：
+PC 端顶部导航栏的 AI 助手在 `layouts/components/Navbar/tools/AiChat.vue`，启用 AI 后自动显示，支持流式显示、停止、重新生成、修改后重发。自己做聊天界面用 [useAiChatStore](/frontend/stores/ai-chat-store)。
 
-```vue
-<template>
-  <AAiChat
-    :show="showAiChat"
-    @close="showAiChat = false"
-  />
-</template>
+### 表单里用 AI
 
-<script setup lang="ts">
-import { ref } from 'vue'
-import AAiChat from '@/components/AAiChat/index.vue'
-
-const showAiChat = ref(false)
-</script>
-```
-
-组件特性：
-- 流式响应显示
-- Markdown 渲染
-- 代码高亮
-- 历史记录
-- 会话管理
-- 复制/重试功能
+`AFormInputWithAi`、`AAiTextOptimizer`、`AAiContentReviewer`、`AAiDataGenerator`、`AAiAssistant`，见 [表单组件](/frontend/components/form/overview) 和 [业务组件](/frontend/components/business/overview)。角色要有菜单权限「AI 功能」（`base:ai:chat`）。
 
 ## EmbeddingService 向量嵌入服务
 

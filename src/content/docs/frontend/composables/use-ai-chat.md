@@ -8,6 +8,12 @@ description: "useAiChat 是一组用于集成 AI 对话功能的组合式函数�
 
 `useAiChat` 是一组用于集成 AI 对话功能的组合式函数，提供了与后端 AI 服务进行交互的完整解决方案。该模块封装了 AI 调用的通用逻辑，支持多种 AI 功能场景，包括基础对话、文本优化、数据生成、内容审核和翻译等。
 
+<div class="vp-callout vp-callout-tip"><p class="vp-callout-title">提示</p>
+
+这组函数一次请求返回完整结果，调用 `/base/ai/**` 接口，角色要有菜单权限「AI 功能」（`base:ai:chat`）。
+
+</div>
+
 **核心特性：**
 
 - **基础对话** - 通过 `useAiChat` 实现与 AI 模型的基础对话交互，支持自定义模型提供商、温度参数和系统提示词
@@ -64,7 +70,6 @@ const {
   error,
   sendMessage
 } = useAiChat({
-  provider: 'deepseek',
   temperature: 0.7,
   onSuccess: (content) => {
     console.log('AI 回复成功:', content)
@@ -102,13 +107,13 @@ const handleSend = async () => {
 import { useAiChat } from '@/composables/useAiChat'
 
 const { sendMessage } = useAiChat({
-  // 模型提供商：deepseek、openai、azure 等
+  // 模型提供商：deepseek、qianwen、claude、openai、ollama，不传用后端默认的
   provider: 'deepseek',
 
   // 具体模型名称
   modelName: 'deepseek-flash',
 
-  // 温度参数：0-1，越高越随机
+  // 温度参数：0-2，越高越随机
   temperature: 0.7,
 
   // 系统提示词：设定 AI 的角色和行为
@@ -130,7 +135,7 @@ const { sendMessage } = useAiChat({
 
 | 参数 | 类型 | 默认值 | 说明 |
 |------|------|--------|------|
-| provider | `string` | `'deepseek'` | 模型提供商 |
+| provider | `string` | 后端配置的默认厂商 | 模型提供商 |
 | modelName | `string` | - | 具体模型名称 |
 | temperature | `number` | `0.7` | 温度参数，控制输出随机性 |
 | systemPrompt | `string` | - | 系统提示词 |
@@ -849,22 +854,13 @@ onUnmounted(() => {
 
 **解决方案：**
 
-```typescript
-// 1. 增加超时时间（需要后端配合）
-const { sendMessage } = useAiChat({
-  // 后端需要支持超时配置
-})
+AI 接口的超时已经单独放宽到 310 秒。仍然超时的话：
 
-// 2. 提供取消功能
-const controller = new AbortController()
+- 把长文本分段处理
+- 换更快的模型
+- 检查后端 `langchain4j.timeout`（默认 60 秒）
 
-// 3. 分批处理长文本
-const longText = '...'
-const chunks = splitIntoChunks(longText, 1000)
-for (const chunk of chunks) {
-  await sendMessage(chunk)
-}
-```
+需要边生成边显示时，改用 [useAiChatStore](/frontend/stores/ai-chat-store)。
 
 ### 2. Token 超出限制
 

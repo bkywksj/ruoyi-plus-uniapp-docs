@@ -534,15 +534,36 @@ const form = reactive({ location: { lng: 120.153576, lat: 30.287459 } })
 ```vue
 <template>
   <el-form :model="form">
+    <!-- 点图标优化，AFormInput 的属性可以直接写 -->
+    <AFormInputWithAi v-model="form.title" label="标题" prop="title" field-type="title" :maxlength="100" />
+
+    <!-- 一排快捷按钮；多行时按钮显示在输入框下面 -->
     <AFormInputWithAi
       v-model="form.description"
       label="描述"
+      prop="description"
       type="textarea"
-      ai-prompt="请根据关键词生成产品描述"
+      :rows="4"
+      field-type="description"
+      show-quick-actions
+      :quick-actions="['polish', 'expand', 'shorten']"
+      :ai-config="{ systemPrompt: '你是商品文案助手' }"
     />
   </el-form>
 </template>
 ```
+
+| 参数 | 说明 | 类型 | 默认值 |
+|------|------|------|--------|
+| `fieldType` | 字段类型，影响默认提示词：`title` / `description` / `remark` / `content` / `custom` | `string` | `'custom'` |
+| `optimizeType` | 点图标时做什么：`polish` / `expand` / `shorten` / `formal` / `casual` / `translate` | `string` | `'polish'` |
+| `showQuickActions` | 显示一排快捷按钮，而不是一个图标 | `boolean` | `false` |
+| `quickActions` | 快捷按钮有哪些 | `string[]` | `['polish', 'expand', 'shorten']` |
+| `aiConfig` | `autoApply` 不弹确认直接填入；`systemPrompt`、`provider`、`modelName`、`temperature` | `object` | `{}` |
+
+事件：`ai-start`、`ai-result`（结果已填入）、`ai-error`。
+
+使用前给角色勾选菜单权限「AI 功能」（`base:ai:chat`）。
 
 ---
 

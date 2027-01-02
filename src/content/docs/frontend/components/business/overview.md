@@ -89,10 +89,12 @@ RuoYi-Plus-UniApp 前端管理端提供了一套完整的业务组件库，涵�
 
 | 组件名称 | 功能 |
 |---------|------|
-| AAiAssistant | AI 助手面板 |
-| AAiTextOptimizer | 文本优化工具 |
-| AAiContentReviewer | 内容审查工具 |
-| AAiDataGenerator | 数据生成工具 |
+| AAiAssistant | AI 助手面板，把下面三个放进一个弹窗，用 `mode` 选功能 |
+| AAiTextOptimizer | 文本优化、翻译，`v-model:value` 绑定原文，点「应用结果」才修改 |
+| AAiContentReviewer | 内容审核，`v-model:content` 绑定表单，点「应用修复」写回 |
+| AAiDataGenerator | 按字段生成数据，`@generated` 拿到数据后自己保存 |
+
+这四个组件和 `AFormInputWithAi` 都调用 `/base/ai/**` 接口，角色要有菜单权限「AI 功能」（`base:ai:chat`）。`provider` 不传就用后端默认厂商。
 
 ### 8. 其他组件 (13个)
 

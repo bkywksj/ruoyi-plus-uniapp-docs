@@ -642,13 +642,9 @@ OPENAI_API_KEY=sk-xxxxxxxxxxxxxxxxxxxxxxxx
 
 #### 权限配置
 
-在菜单管理中配置AI功能权限：
+AI 接口要求权限 `base:ai:chat`，初始化脚本里已经有对应的按钮权限「AI 功能」（在「APP配置」下）。到「系统管理 → 角色管理」给角色勾选，用户重新登录后生效。
 
-```sql
--- AI对话权限
-INSERT INTO sys_menu (menu_name, parent_id, perms)
-VALUES ('AI对话', 1000, 'base:ai:chat');
-```
+以前建的数据库没有这一项，先执行 `script/sql/update/` 下对应数据库的 `*_ai_permission.sql`。
 
 ### AI功能集成示例
 
@@ -1171,8 +1167,7 @@ curl -X POST https://api.deepseek.com/v1/chat/completions \
   -H "Authorization: Bearer YOUR_API_KEY" \
   -d '{"model":"deepseek-flash","messages":[{"role":"user","content":"Hello"}]}'
 
-# 4. 配置权限
-INSERT INTO sys_menu (menu_name, perms) VALUES ('AI对话', 'base:ai:chat');
+# 4. 检查权限：角色要勾选「AI 功能」（base:ai:chat），旧数据库先执行 script/sql/update/*_ai_permission.sql
 ```
 
 ## 故障排查

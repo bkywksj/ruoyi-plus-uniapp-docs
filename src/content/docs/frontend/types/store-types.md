@@ -933,8 +933,10 @@ AiChat Store 负责 AI 聊天会话的管理：
 ```typescript
 // AI 聊天消息类型
 interface AiChatMessage {
-  // 消息唯一标识
+  // 消息唯一标识，前端生成
   id: string
+  // 后端给这条回答的 ID，收到开始消息后才有
+  serverId?: string
   // 消息角色：user-用户 | assistant-AI助手 | system-系统
   role: 'user' | 'assistant' | 'system'
   // 消息内容
@@ -951,6 +953,8 @@ interface AiChatMessage {
   references?: any[]
   // 消息状态：sending-发送中 | streaming-生成中 | complete-完成 | error-错误
   status?: 'sending' | 'streaming' | 'complete' | 'error'
+  // 是否被用户停止
+  stopped?: boolean
   // 错误信息
   error?: string
 }
@@ -979,10 +983,8 @@ interface AiChatStoreState {
   sessions: Ref<Map<string, AiChatSession>>
   // 当前活跃的会话 ID
   currentSessionId: Ref<string | null>
-  // 当前正在流式生成的消息 ID
-  streamingMessageId: Ref<string | null>
-  // 流式内容缓冲区
-  streamContentBuffer: Ref<string>
+  // 正在生成回答的会话 ID，同一时间只有一个
+  streamingSessionId: Ref<string | null>
 }
 ```
 
@@ -1017,24 +1019,28 @@ interface AiChatStoreActions {
   updateSessionTitle(sessionId: string, title: string): boolean
 
   // 消息管理
-  sendMessage(
-    content: string,
-    options?: {
-      sessionId?: string
-      provider?: string
-      modelName?: string
-      systemPrompt?: string
-      temperature?: number
-      maxTokens?: number
-    }
-  ): boolean
-  regenerateLastMessage(): boolean
+  sendMessage(content: string, options?: AiChatSendOptions & { sessionId?: string }): boolean
+  regenerateLastMessage(options?: AiChatSendOptions): boolean
+  resendMessage(messageId: string, content: string, options?: AiChatSendOptions): boolean
+  stopGenerating(): void
 
   // WebSocket 回调
   onChatStart(sessionId: string, messageId?: string): void
   appendStreamContent(sessionId: string, messageId: string, content: string): void
-  onChatComplete(sessionId: string, messageId: string, tokenUsage?: any): void
+  onChatComplete(sessionId: string, messageId: string, tokenUsage?: any, reasoningContent?: string, stopped?: boolean): void
   onChatError(sessionId: string, error: string): void
+  onDisconnected(): void
+}
+
+// 提问时可以带的选项，不传的由后端按配置决定
+interface AiChatSendOptions {
+  provider?: string
+  modelName?: string
+  systemPrompt?: string
+  temperature?: number
+  maxTokens?: number
+  thinkingEnabled?: boolean
+  thinkingBudgetTokens?: number
 }
 ```
 
@@ -1102,14 +1108,8 @@ AI 聊天界面组件：
         :disabled="aiChatStore.isGenerating"
       />
       <div class="input-actions">
-        <el-button
-          @click="handleSend"
-          type="primary"
-          :loading="aiChatStore.isGenerating"
-          :disabled="!inputMessage.trim()"
-        >
-          发送
-        </el-button>
+        <el-button v-if="aiChatStore.isGenerating" @click="aiChatStore.stopGenerating()">停止</el-button>
+        <el-button v-else @click="handleSend" type="primary" :disabled="!inputMessage.trim()">发送</el-button>
         <el-button
           v-if="aiChatStore.currentMessages.length > 0"
           @click="handleRegenerate"
@@ -1137,27 +1137,22 @@ const userAvatar = computed(() => userStore.userInfo?.avatar || '')
 // 创建新会话
 const createNewSession = () => {
   aiChatStore.createSession({
-    title: '新对话',
-    provider: 'deepseek',
-    modelName: 'deepseek-flash'
+    title: '新对话'
   })
 }
 
-// 发送消息
+const sendOptions = { temperature: 0.7, maxTokens: 2000 }
+
+// 发送消息，没发出去时保留输入内容
 const handleSend = () => {
-  if (!inputMessage.value.trim()) return
-
-  aiChatStore.sendMessage(inputMessage.value.trim(), {
-    temperature: 0.7,
-    maxTokens: 2000
-  })
-
-  inputMessage.value = ''
+  if (aiChatStore.sendMessage(inputMessage.value.trim(), sendOptions)) {
+    inputMessage.value = ''
+  }
 }
 
 // 重新生成
 const handleRegenerate = () => {
-  aiChatStore.regenerateLastMessage()
+  aiChatStore.regenerateLastMessage(sendOptions)
 }
 
 // 删除会话

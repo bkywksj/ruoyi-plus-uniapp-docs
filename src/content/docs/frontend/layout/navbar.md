@@ -1093,7 +1093,7 @@ const featureStore = useFeatureStore()
 const inputMessage = ref('')
 const showSettings = ref(false)
 const settingsForm = ref({
-  provider: 'deepseek',
+  provider: '', // 打开时取功能配置里的默认厂商
   temperature: 0.7,
   maxTokens: 2048
 })
@@ -1129,11 +1129,8 @@ const handleSendMessage = () => {
   // 发送消息时允许自动滚动
   allowAutoScroll.value = true
 
-  aiChatStore.sendMessage(inputMessage.value, {
-    provider: settingsForm.value.provider,
-    temperature: settingsForm.value.temperature,
-    maxTokens: settingsForm.value.maxTokens
-  })
+  // resolveSendOptions 取设置里的厂商、温度、最大长度，三处共用
+  aiChatStore.sendMessage(inputMessage.value, resolveSendOptions())
 
   inputMessage.value = ''
   scrollToBottom()
@@ -1143,8 +1140,16 @@ const handleSendMessage = () => {
  * 处理重新生成
  */
 const handleRegenerate = () => {
+  if (!checkWebSocketConnection()) return
   allowAutoScroll.value = true
-  aiChatStore.regenerateLastMessage()
+  aiChatStore.regenerateLastMessage(resolveSendOptions())
+}
+
+/**
+ * 停止生成
+ */
+const handleStop = () => {
+  aiChatStore.stopGenerating()
 }
 
 /**

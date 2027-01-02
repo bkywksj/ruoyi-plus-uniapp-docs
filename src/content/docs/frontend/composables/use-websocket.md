@@ -424,43 +424,13 @@ pipeline.removeHandler(ChatMessageHandler)
 
 #### 2. AiChatStreamHandler
 
-处理AI聊天相关消息，支持流式响应。
+处理 AI 聊天消息，更新 `useAiChatStore`。连接断开时结束正在等待的回答。字段直接在消息上，没有 `data` 这一层：
 
 ```typescript
-// AI聊天开始
-{
-  type: 'ai_chat_start',
-  data: {
-    sessionId: 'session-001',
-    messageId: 'msg-001'
-  }
-}
-
-// AI流式内容
-{
-  type: 'ai_chat_stream',
-  data: {
-    sessionId: 'session-001',
-    messageId: 'msg-001',
-    content: '这是AI回复的内容...',
-    finished: false
-  }
-}
-
-// AI生成完成
-{
-  type: 'ai_chat_complete',
-  data: {
-    sessionId: 'session-001',
-    messageId: 'msg-001',
-    finished: true,
-    tokenUsage: {
-      promptTokens: 10,
-      completionTokens: 50,
-      totalTokens: 60
-    }
-  }
-}
+{ type: 'ai_chat_start', sessionId: 'session-001', messageId: 'msg-001' }
+{ type: 'ai_chat_stream', sessionId: 'session-001', messageId: 'msg-001', phase: 'content', content: '增量内容' }
+{ type: 'ai_chat_complete', sessionId: 'session-001', messageId: 'msg-001', tokenUsage: { promptTokens: 10, completionTokens: 50, totalTokens: 60 } }
+{ type: 'ai_chat_error', sessionId: 'session-001', error: '错误提示' }
 ```
 
 #### 3. HeartbeatHandler
