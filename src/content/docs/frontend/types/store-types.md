@@ -949,8 +949,8 @@ interface AiChatMessage {
     completionTokens: number
     totalTokens: number
   }
-  // 引用的文档列表
-  references?: any[]
+  // 知识库里查到的资料，没有使用知识库时为空
+  references?: AiChatReference[]
   // 消息状态：sending-发送中 | streaming-生成中 | complete-完成 | error-错误
   status?: 'sending' | 'streaming' | 'complete' | 'error'
   // 是否被用户停止
@@ -1027,7 +1027,7 @@ interface AiChatStoreActions {
   // WebSocket 回调
   onChatStart(sessionId: string, messageId?: string): void
   appendStreamContent(sessionId: string, messageId: string, content: string): void
-  onChatComplete(sessionId: string, messageId: string, tokenUsage?: any, reasoningContent?: string, stopped?: boolean): void
+  onChatComplete(sessionId: string, messageId: string, tokenUsage?: any, reasoningContent?: string, stopped?: boolean, references?: AiChatReference[]): void
   onChatError(sessionId: string, error: string): void
   onDisconnected(): void
 }
@@ -1041,6 +1041,8 @@ interface AiChatSendOptions {
   maxTokens?: number
   thinkingEnabled?: boolean
   thinkingBudgetTokens?: number
+  // 是否依据知识库回答
+  useKnowledge?: boolean
 }
 ```
 

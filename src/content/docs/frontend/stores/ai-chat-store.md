@@ -107,7 +107,7 @@ aiChatStore.resendMessage(messageId, '改过的问题', { temperature: 0.7 })
 | `resendMessage(messageId, content, options?)` | 修改提问后重发 |
 | `onDisconnected()` | WebSocket 断开时结束等待，`useWS` 已经调用 |
 
-`options` 可以传 `provider`、`modelName`、`systemPrompt`、`temperature`、`maxTokens`、`thinkingEnabled`、`thinkingBudgetTokens`，都可以不传；`sendMessage` 还可以传 `sessionId`。
+`options` 可以传 `provider`、`modelName`、`systemPrompt`、`temperature`、`maxTokens`、`thinkingEnabled`、`thinkingBudgetTokens`、`useKnowledge`（依据知识库回答，要先在后端开启 `langchain4j.rag.enabled`），都可以不传；`sendMessage` 还可以传 `sessionId`。
 
 ### 类型定义
 
@@ -125,8 +125,8 @@ interface AiChatMessage {
   toolCalls?: string[]
   timestamp: number
   tokenUsage?: { promptTokens: number; completionTokens: number; totalTokens: number }
-  /** 引用的文档 */
-  references?: any[]
+  /** 知识库里查到的资料；没有使用知识库时为空，没有查到时是空数组 */
+  references?: { documentId: string; documentName?: string; content: string; score: number }[]
   status?: 'sending' | 'streaming' | 'complete' | 'error'
   /** 被用户停止 */
   stopped?: boolean

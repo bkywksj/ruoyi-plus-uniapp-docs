@@ -476,13 +476,14 @@ chatService.clearSession(sessionId, userId);
 ```java
 public String ragChat(String question, List<Long> knowledgeBaseIds) {
     ChatRequest request = new ChatRequest()
-        .setProvider("deepseek")
         .setMessage(question)
         .setMode(ChatMode.RAG)
-        .setKnowledgeBaseIds(knowledgeBaseIds)  // 指定知识库
-        .setStream(false);
+        .setKnowledgeBaseIds(knowledgeBaseIds);  // 指定知识库
 
     AiChatResponse response = chatService.chat(request);
+    if (StrUtil.isNotBlank(response.getError())) {
+        throw ServiceException.of(response.getError());
+    }
 
     // RAG 模式会返回引用的文档
     List<DocumentReference> refs = response.getReferences();
@@ -493,7 +494,7 @@ public String ragChat(String question, List<Long> knowledgeBaseIds) {
 
 - 需要先配置 `langchain4j.rag.enabled=true`，没有开启时会返回错误
 - 不传 `knowledgeBaseIds` 时只查公共资料
-- 这里不判断权限，只能传当前用户有权查看的知识库，不要直接使用前端传来的编号
+- 这里不判断权限，只能由后端设置成当前用户有权查看的知识库。这个字段加了 `@JsonIgnore`，前端传来的值不会被采用
 - 流式对话的出处随完成消息一起返回
 
 ### 额外参数传递
@@ -504,52 +505,45 @@ public String ragChat(String question, List<Long> knowledgeBaseIds) {
 
 ### ChatService 同步对话实现
 
+去掉耗时统计后的主要步骤：
+
 ```java
-/**
- * 同步对话
- */
 public AiChatResponse chat(ChatRequest request) {
-    long startTime = System.currentTimeMillis();
+    String sessionId = getOrGenerateSessionId(request);
+    // 历史按「用户 ID:会话 ID」保存
+    String memoryId = memoryId(sessionId, request.getOwnerId());
+    String answerToken = null;
 
     try {
-        // 1. 获取或生成会话ID
-        String sessionId = getOrGenerateSessionId(request);
-        // 历史按「用户 ID:会话 ID」保存
-        String memoryId = memoryId(sessionId, request.getOwnerId());
-
-        // 2. 获取模型提供商
-        String provider = StrUtil.isNotBlank(request.getProvider())
-            ? request.getProvider()
-            : properties.getDefaultProvider();
-
-        // 3. 创建聊天模型（1.x：ChatModel；传入思考、温度和最大 Token 数的覆盖项）
+        requireMessage(request);
         ChatModel chatModel = modelFactory.createChatModel(
-            provider,
-            request.getModelName(),
-            resolveThinkingOptions(request),
-            resolveGenerationOptions(request)
-        );
+            resolveProvider(request), request.getModelName(),
+            resolveThinkingOptions(request), resolveGenerationOptions(request));
 
-        // 4. 根据对话模式处理
-        AiChatResponse response = switch (request.getMode()) {
-            case SINGLE -> handleSingleChat(chatModel, request);
-            case CONTINUOUS -> handleContinuousChat(chatModel, request, memoryId);
-            case RAG -> handleRagChat(chatModel, request, memoryId);
-            case FUNCTION -> handleFunctionChat(chatModel, request, memoryId);
-        };
-
-        // 5. 设置响应信息
-        response.setSessionId(sessionId);
-        response.setResponseTime(System.currentTimeMillis() - startTime);
-
-        return response;
+        AiChatResponse response;
+        if (request.getMode() == ChatMode.SINGLE) {
+            response = handleSingleChat(chatModel, request);
+        } else {
+            // 同一个会话一次只答一个问题
+            answerToken = beginAnswer(memoryId);
+            ChatMemory memory = openMemory(request, memoryId, answerToken);
+            response = switch (request.getMode()) {
+                case RAG -> handleRagChat(chatModel, request, memory);
+                case FUNCTION -> handleFunctionChat(chatModel, request, memory);
+                default -> chatWithMemory(chatModel, request, memory, request.getMessage());
+            };
+            // 有回答才保存，失败的提问不留在历史里
+            saveAnswer(memoryId, answerToken, response.getContent(), memory);
+        }
+        return response.setSessionId(sessionId);
 
     } catch (Exception e) {
-        log.error("Chat error: {}", e.getMessage(), e);
-        return AiChatResponse.builder()
-            .error(e.getMessage())
-            .responseTime(System.currentTimeMillis() - startTime)
-            .build();
+        // 不抛异常，原因换成能看懂的说明放在 error 里，原文只进日志
+        return AiChatResponse.builder().sessionId(sessionId).error(ChatErrors.describe(e)).build();
+    } finally {
+        if (answerToken != null) {
+            memoryManager.endAnswer(memoryId, answerToken);
+        }
     }
 }
 ```
@@ -557,86 +551,17 @@ public AiChatResponse chat(ChatRequest request) {
 ### ChatService 流式对话实现
 
 ```java
-/**
- * 流式对话
- */
-public void streamChat(ChatRequest request, Consumer<AiChatResponse> responseConsumer) {
-    try {
-        // 1. 获取或生成会话ID
-        String sessionId = getOrGenerateSessionId(request);
-        // 历史按「用户 ID:会话 ID」保存
-        String memoryId = memoryId(sessionId, request.getOwnerId());
-
-        // 2. 获取模型提供商
-        String provider = StrUtil.isNotBlank(request.getProvider())
-            ? request.getProvider()
-            : properties.getDefaultProvider();
-
-        // 3. 创建流式聊天模型（1.x：StreamingChatModel；传入思考、温度和最大 Token 数的覆盖项）
-        StreamingChatModel streamingModel = modelFactory.createStreamingChatModel(
-            provider,
-            request.getModelName(),
-            resolveThinkingOptions(request),
-            resolveGenerationOptions(request)
-        );
-
-        // 4. 根据对话模式处理
-        switch (request.getMode()) {
-            case SINGLE -> handleSingleStreamChat(streamingModel, request, responseConsumer);
-            case CONTINUOUS -> handleContinuousStreamChat(streamingModel, request,
-                                                          memoryId, responseConsumer);
-            case RAG -> handleRagStreamChat(streamingModel, request, memoryId, responseConsumer);
-            case FUNCTION -> handleFunctionStreamChat(streamingModel, request,
-                                                      memoryId, responseConsumer);
-        }
-
-    } catch (Exception e) {
-        log.error("Stream chat error: {}", e.getMessage(), e);
-        responseConsumer.accept(AiChatResponse.builder()
-            .error(e.getMessage())
-            .finished(true)
-            .build());
-    }
-}
+public void streamChat(ChatRequest request, StreamControl control, Consumer<AiChatResponse> responseConsumer)
 ```
 
-### 多轮流式对话处理
+和同步对话的步骤相同，区别是：
 
-```java
-/**
- * 多轮流式对话
- */
-private void handleContinuousStreamChat(
-    StreamingChatModel streamingModel,
-    ChatRequest request,
-    String memoryId,
-    Consumer<AiChatResponse> responseConsumer) {
+- 提问后立即返回，回答由 `StreamChatHandler` 一段一段交给 `responseConsumer`
+- 最后一条的 `finished` 是 `true`。出错时 `finished` 也是 `true`，要先判断 `error`
+- 用户点停止、连接断开时调用 `control.stop()`，模型会停下来，已经生成的部分存进历史。不需要中途停止时，用不带 `control` 的那个方法
+- 全部答完才保存历史，只保存用户原话和最终回答，不保存思考过程
 
-    // 获取会话内存
-    var memory = memoryManager.getOrCreateMemory(memoryId);
-
-    // 添加系统提示词（仅新会话）
-    if (memory.messages().isEmpty() && StrUtil.isNotBlank(request.getSystemPrompt())) {
-        memory.add(SystemMessage.from(request.getSystemPrompt()));
-    }
-
-    // 添加用户消息
-    UserMessage userMessage = UserMessage.from(request.getMessage());
-    memory.add(userMessage);
-
-    String messageId = IdUtil.fastSimpleUUID();
-    StringBuilder fullContent = new StringBuilder();
-
-    // 创建流式处理器，包含完成回调
-    var handler = new StreamChatHandler(messageId, responseConsumer, fullContent, () -> {
-        // 流式完成后，将AI回复保存到内存（仅 text）
-        memory.add(AiMessage.from(fullContent.toString()));
-    });
-
-    // 生成流式响应（1.x：chat()）
-    streamingModel.chat(memory.messages(), handler);
-}
-```
+> 参考: ruoyi-common/ruoyi-common-langchain4j/src/main/java/plus/ruoyi/common/langchain4j/core/chat/ChatService.java
 
 ### 响应构建
 

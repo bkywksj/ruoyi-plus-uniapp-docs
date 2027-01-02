@@ -11,7 +11,8 @@ RAG（Retrieval-Augmented Generation，检索增强生成）让 AI 依据你自�
 **核心特性:**
 
 - **先检索再回答** - 对话模式选 `RAG` 即可，检索、拼提示词、记录会话由框架完成
-- **返回资料出处** - 响应里带上用到的文档编号、名称、片段和得分
+- **返回资料出处** - 响应里带上用到的文档编号、名称、片段和得分，聊天窗口会列在回答下面
+- **能接着追问** - 追问里没有提到主题时，会连着上一个问题一起检索
 - **文档可更新和删除** - 同一编号再次入库会替换旧内容
 - **按知识库隔离** - 只检索请求里指定的知识库，不指定时只查公共资料
 - **按句子切分** - 识别中英文句末标点，相邻两段按完整句子重叠
@@ -50,7 +51,7 @@ RAG（Retrieval-Augmented Generation，检索增强生成）让 AI 依据你自�
 用户问题
    │
    ▼
-转成向量，检索指定的知识库     低于 min-score 的片段不返回
+转成向量，检索指定的知识库     低于 min-score 的片段不返回；追问时连着上一个问题再查一次
    │
    ▼
 把资料和问题拼成提示词         没有查到资料时，让模型说明没有查到
@@ -89,7 +90,7 @@ langchain4j:
   embedding:
     provider: qianwen
     api-key: ${EMBEDDING_API_KEY:}
-    model-name: text-embedding-v3
+    model-name: text-embedding-v4
 
   rag:
     enabled: true
@@ -152,6 +153,36 @@ chatService.streamChat(request, response -> {
         List<DocumentReference> references = response.getReferences();
     }
 });
+```
+
+### 在启动或定时任务里导入
+
+默认的内存向量库重启后是空的，通常要在启动时重新导入。这时没有登录用户，数据权限会拒绝查询，查出来是空的，要明确忽略：
+
+```java
+List<SysNoticeVo> notices = TenantHelper.ignore(() ->
+    DataPermissionHelper.ignore(() -> noticeService.list(new SysNoticeBo())));
+```
+
+`TenantHelper.ignore` 会查出所有租户的数据。多租户项目导入时，要按每条数据的租户放进不同的知识库，不要都放成公共资料。单租户版没有 `TenantHelper`，只需要 `DataPermissionHelper.ignore`。
+
+## 在聊天窗口里使用
+
+`langchain4j.rag.enabled` 为 `true` 时，后台聊天窗口的输入框上方会出现「知识库」按钮：
+
+- 打开后，提问按 `RAG` 模式处理，只依据查到的资料回答，这时不调用 MCP 工具
+- 回答下面列出参考资料，点文档名可以看命中的原文
+- 没有查到资料时会写明
+
+框架没有自带管理资料的页面，资料由代码导入，见上面的「添加文档」。
+
+自己写聊天页面时，用 `useAiChatStore`：
+
+```ts
+aiChatStore.sendMessage('年假有几天', { useKnowledge: true })
+
+// 完成后读取出处；没有使用知识库时为 undefined，没有查到时是空数组
+const references = aiChatStore.currentMessages.at(-1)?.references
 ```
 
 ## 管理文档
@@ -228,7 +259,7 @@ ChatRequest request = new ChatRequest()
 
 ### 权限由调用方判断
 
-框架只按传入的编号过滤，不判断当前用户有没有权限。前端传来的编号不能直接使用，要先和用户能看的知识库取交集：
+框架只按传入的编号过滤，不判断当前用户有没有权限。`ChatRequest` 里的 `knowledgeBaseIds` 不接收前端传来的值，只能由后端设置。让用户自己选知识库时，用单独的参数接收，先和用户能看的知识库取交集：
 
 ```java
 public AiChatResponse ask(String question, List<Long> requestedIds) {
@@ -247,11 +278,15 @@ public AiChatResponse ask(String question, List<Long> requestedIds) {
 }
 ```
 
-多租户项目同样要在这里处理：框架没有按租户自动隔离资料，公共资料对所有租户都可见。
+<div class="vp-callout vp-callout-warning"><p class="vp-callout-title">公共资料所有登录用户都能查到</p>
 
-### WebSocket 对话
+包括移动端用户和其他租户的用户，框架没有按租户自动隔离。公共资料里只放可以公开的内容；多租户项目给每个租户用不同的知识库编号，再在上面这段代码里判断。
 
-通过 WebSocket 发起的 RAG 对话不接收知识库编号，只查公共资料。需要按知识库查询时，请自己写接口调用 `ChatService`。
+</div>
+
+### 自带的聊天窗口和接口
+
+后台聊天窗口（WebSocket）和 `/common/ai/chat` 下的接口都不接收知识库编号，只查公共资料。需要按知识库查询时，请自己写接口调用 `ChatService`。
 
 ## 配置说明
 
@@ -274,8 +309,8 @@ langchain4j:
 | 厂商 | 说明 |
 |------|------|
 | `openai` | OpenAI 和兼容它的服务，用 `base-url` 指定地址 |
-| `qianwen` | 通义千问，如 `text-embedding-v3` |
-| `ollama` | 本地运行，不需要密钥 |
+| `qianwen` | 通义千问，如 `text-embedding-v4`。问题和资料会按通义的要求用不同的类型生成向量 |
+| `ollama` | 本地运行，不需要密钥，如 `qwen3-embedding:0.6b` |
 | `deepseek` | 没有向量接口，会使用 `openai` 的配置 |
 | `claude` | 没有向量接口，需要用 `embedding.provider` 另外指定一家 |
 
@@ -346,6 +381,8 @@ void addDocuments(List<Document> documents)
 // 检索；不传知识库编号时只查公共资料
 List<DocumentReference> retrieve(String query, int maxResults)
 List<DocumentReference> retrieve(String query, int maxResults, List<Long> knowledgeBaseIds)
+// 检索追问；previousQuery 是上一个问题
+List<DocumentReference> retrieve(String query, String previousQuery, int maxResults, List<Long> knowledgeBaseIds)
 
 // 把资料和问题拼成提示词
 String buildRagPrompt(String query, List<DocumentReference> references)
@@ -389,10 +426,14 @@ public String answer(String question) {
         return "没有查到相关资料";
     }
 
-    return chatService.chat(new ChatRequest()
+    AiChatResponse response = chatService.chat(new ChatRequest()
         .setMessage(ragService.buildRagPrompt(question, references))
         .setMode(ChatMode.SINGLE)
-        .setTemperature(0.3)).getContent();
+        .setTemperature(0.3));
+    if (StrUtil.isNotBlank(response.getError())) {
+        throw ServiceException.of(response.getError());
+    }
+    return response.getContent();
 }
 ```
 

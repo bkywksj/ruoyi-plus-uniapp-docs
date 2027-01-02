@@ -576,94 +576,65 @@ AiChatResponse response3 = chatService.chat(request3);
 
 ### 服务架构
 
-`ChatService` 是模块的核心服务，负责处理所有对话请求：
+`ChatService` 是模块的核心服务，负责处理所有对话请求。去掉耗时统计后的主要步骤：
 
 ```java
-@Service
-@RequiredArgsConstructor
-@Slf4j
-public class ChatService {
+public AiChatResponse chat(ChatRequest request) {
+    String sessionId = getOrGenerateSessionId(request);
+    // 历史按「用户 ID:会话 ID」保存
+    String memoryId = memoryId(sessionId, request.getOwnerId());
+    String answerToken = null;
 
-    private final ModelFactory modelFactory;
-    private final ChatMemoryManager chatMemoryManager;
-    private final LangChain4jProperties properties;
+    try {
+        requireMessage(request);
+        ChatModel chatModel = modelFactory.createChatModel(
+            resolveProvider(request), request.getModelName(),
+            resolveThinkingOptions(request), resolveGenerationOptions(request));
 
-    /**
-     * 同步对话
-     */
-    public AiChatResponse chat(ChatRequest request) {
-        // 获取或创建模型
-        ChatModel chatModel = getOrCreateModel(request);
-        // 历史按「用户 ID:会话 ID」保存
-        String memoryId = memoryId(getOrGenerateSessionId(request), request.getOwnerId());
+        AiChatResponse response;
+        if (request.getMode() == ChatMode.SINGLE) {
+            response = handleSingleChat(chatModel, request);
+        } else {
+            // 同一个会话一次只答一个问题
+            answerToken = beginAnswer(memoryId);
+            ChatMemory memory = openMemory(request, memoryId, answerToken);
+            response = switch (request.getMode()) {
+                case RAG -> handleRagChat(chatModel, request, memory);
+                case FUNCTION -> handleFunctionChat(chatModel, request, memory);
+                default -> chatWithMemory(chatModel, request, memory, request.getMessage());
+            };
+            // 有回答才保存，失败的提问不留在历史里
+            saveAnswer(memoryId, answerToken, response.getContent(), memory);
+        }
+        return response.setSessionId(sessionId);
 
-        // 根据模式处理对话
-        AiChatResponse response = switch (request.getMode()) {
-            case SINGLE -> handleSingleChat(chatModel, request);
-            case CONTINUOUS -> handleContinuousChat(chatModel, request, memoryId);
-            case RAG -> handleRagChat(chatModel, request, memoryId);
-            case FUNCTION -> handleFunctionChat(chatModel, request, memoryId);
-        };
-
-        return response;
-    }
-
-    /**
-     * 流式对话
-     */
-    public void streamChat(ChatRequest request, Consumer<AiChatResponse> responseConsumer) {
-        StreamingChatModel streamingModel = getOrCreateStreamingModel(request);
-        String sessionId = getSessionId(request);
-        String messageId = generateMessageId();
-
-        // 构建消息列表
-        List<ChatMessage> messages = buildMessages(request, sessionId);
-
-        // 创建流式处理器
-        StreamChatHandler handler = new StreamChatHandler(
-            messageId, sessionId, responseConsumer
-        );
-
-        // 发起流式请求
-        streamingModel.chat(messages, handler);
+    } catch (Exception e) {
+        // 不抛异常，原因换成能看懂的说明放在 error 里，原文只进日志
+        return AiChatResponse.builder().sessionId(sessionId).error(ChatErrors.describe(e)).build();
+    } finally {
+        if (answerToken != null) {
+            memoryManager.endAnswer(memoryId, answerToken);
+        }
     }
 }
 ```
+
+流式对话：
+
+```java
+public void streamChat(ChatRequest request, StreamControl control, Consumer<AiChatResponse> responseConsumer)
+```
+
+和同步对话的步骤相同，区别是：
+
+- 提问后立即返回，回答由 `StreamChatHandler` 一段一段交给 `responseConsumer`
+- 最后一条的 `finished` 是 `true`。出错时 `finished` 也是 `true`，要先判断 `error`
+- 用户点停止、连接断开时调用 `control.stop()`，模型会停下来，已经生成的部分存进历史。不需要中途停止时，用不带 `control` 的那个方法
+- 全部答完才保存历史，只保存用户原话和最终回答，不保存思考过程
 
 ### 单轮对话模式
 
-单轮对话不保留历史记录，每次对话独立：
-
-```java
-private AiChatResponse handleSingleChat(ChatModel chatModel, ChatRequest request) {
-    long startTime = System.currentTimeMillis();
-
-    // 构建消息
-    List<ChatMessage> messages = new ArrayList<>();
-
-    // 添加系统提示词
-    if (StringUtils.hasText(request.getSystemPrompt())) {
-        messages.add(SystemMessage.from(request.getSystemPrompt()));
-    }
-
-    // 添加用户消息
-    messages.add(UserMessage.from(request.getMessage()));
-
-    // 调用模型
-    ChatResponse response = chatModel.chat(messages);
-
-    long responseTime = System.currentTimeMillis() - startTime;
-
-    return AiChatResponse.builder()
-        .sessionId(request.getSessionId())
-        .messageId(generateMessageId())
-        .content(response.aiMessage().text())
-        .tokenUsage(convertTokenUsage(response.tokenUsage()))
-        .responseTime(responseTime)
-        .finished(true)
-        .build();
-}
-```
+单轮对话不保留历史记录，每次提问都是独立的。设置了系统提示词时一起发给模型。
 
 **使用场景**：
 - 一次性问答
@@ -673,47 +644,17 @@ private AiChatResponse handleSingleChat(ChatModel chatModel, ChatRequest request
 
 ### 连续对话模式
 
-连续对话模式保留会话历史，支持上下文连贯对话：
+连续对话模式带着会话历史提问，默认保留最近 10 条消息：
 
 ```java
-private AiChatResponse handleContinuousChat(
-    ChatModel chatModel,
-    ChatRequest request,
-    String sessionId
-) {
-    long startTime = System.currentTimeMillis();
+private AiChatResponse chatWithMemory(ChatModel chatModel, ChatRequest request, ChatMemory memory, String prompt) {
+    memory.add(UserMessage.from(request.getMessage()));
 
-    // 获取会话记忆
-    ChatMemory memory = chatMemoryManager.getOrCreateMemory(sessionId);
+    // prompt 是这一轮实际发给模型的内容，历史里只保存用户原话
+    ChatResponse response = chatModel.chat(replaceLastMessage(memory.messages(), prompt));
 
-    // 添加系统提示词（如果有）
-    if (StringUtils.hasText(request.getSystemPrompt())) {
-        memory.add(SystemMessage.from(request.getSystemPrompt()));
-    }
-
-    // 添加用户消息到记忆
-    UserMessage userMessage = UserMessage.from(request.getMessage());
-    memory.add(userMessage);
-
-    // 获取历史消息
-    List<ChatMessage> messages = memory.messages();
-
-    // 调用模型
-    ChatResponse response = chatModel.chat(messages);
-
-    // 将AI回复添加到记忆
-    memory.add(response.aiMessage());
-
-    long responseTime = System.currentTimeMillis() - startTime;
-
-    return AiChatResponse.builder()
-        .sessionId(sessionId)
-        .messageId(generateMessageId())
-        .content(response.aiMessage().text())
-        .tokenUsage(convertTokenUsage(response.tokenUsage()))
-        .responseTime(responseTime)
-        .finished(true)
-        .build();
+    memory.add(AiMessage.from(StrUtil.nullToEmpty(response.aiMessage().text())));
+    return buildResponse(response);
 }
 ```
 
@@ -728,24 +669,25 @@ private AiChatResponse handleContinuousChat(
 RAG 模式先检索知识库，再带着资料和会话历史提问，并返回资料出处。资料只随这一轮发送，历史里只保存用户原话和回答：
 
 ```java
-private AiChatResponse handleRagChat(ChatModel chatModel, ChatRequest request, String sessionId) {
-    List<DocumentReference> references = retrieveReferences(request);
+private AiChatResponse handleRagChat(ChatModel chatModel, ChatRequest request, ChatMemory memory) {
+    List<DocumentReference> references = retrieveReferences(request, memory);
     String prompt = ragService.buildRagPrompt(request.getMessage(), references);
-    return chatWithMemory(chatModel, request, sessionId, prompt).setReferences(references);
+    return chatWithMemory(chatModel, request, memory, prompt).setReferences(references);
 }
 
-private List<DocumentReference> retrieveReferences(ChatRequest request) {
+private List<DocumentReference> retrieveReferences(ChatRequest request, ChatMemory memory) {
     if (ragService == null) {
         throw ServiceException.of("知识库检索没有开启，请先配置 langchain4j.rag.enabled=true");
     }
-    return ragService.retrieve(
-        request.getMessage(), properties.getRag().getMaxResults(), request.getKnowledgeBaseIds());
+    return ragService.retrieve(request.getMessage(), lastQuestion(memory),
+        properties.getRag().getMaxResults(), request.getKnowledgeBaseIds());
 }
 ```
 
 - `langchain4j.rag.enabled` 默认关闭，没有开启时使用 RAG 模式会返回错误
 - 没有查到资料时，会要求模型说明没有查到，不让它自己编造
-- 不传 `knowledgeBaseIds` 时只查公共资料
+- 追问时会连着上一个问题再查一次，例如先问「年假几天」，再问「要提前多久申请」
+- 不设置 `knowledgeBaseIds` 时只查公共资料
 
 **使用场景**：
 - 企业知识库问答
@@ -1036,7 +978,7 @@ public class ChatRequest {
 
     /**
      * 知识库ID列表 (RAG模式)；不传只查公共资料
-     * 这里不判断权限，只能放当前用户有权查看的知识库
+     * 这里不判断权限，由后端设置成当前用户有权查看的知识库，不接收前端传来的值
      */
     private List<Long> knowledgeBaseIds;
 }
@@ -1512,7 +1454,12 @@ public class DocumentQA {
             """);
         request.setMessage(question);
 
-        return chatService.chat(request).getContent();
+        AiChatResponse response = chatService.chat(request);
+        // 出错时不抛异常，原因写在 error 里
+        if (StrUtil.isNotBlank(response.getError())) {
+            throw ServiceException.of(response.getError());
+        }
+        return response.getContent();
     }
 }
 ```
@@ -1655,7 +1602,7 @@ langchain4j:
     provider: qianwen                    # openai（含兼容 OpenAI 协议的服务）、qianwen、ollama；不填沿用 default-provider
     api-key: ${EMBEDDING_API_KEY:}       # 不填沿用同厂商聊天模型的密钥
     base-url:                            # 不填沿用同厂商的地址；填了就必须同时填 api-key（ollama 除外）
-    model-name: text-embedding-v3        # 向量模型名称，要和厂商对应
+    model-name: text-embedding-v4        # 向量模型名称，要和厂商对应
     dimension: 1024                      # 不会传给模型，只供自己接向量库建表时使用
     batch-size: 100                      # 每次请求最多带几段
 ```
@@ -1694,8 +1641,8 @@ public class DocumentSearchService {
 | 厂商 | `provider` | 模型示例 | 说明 |
 |--------|----------|----------|------|
 | OpenAI 及兼容服务 | `openai` | text-embedding-3-small | 用 `base-url` 指定兼容服务的地址 |
-| 通义千问 | `qianwen` | text-embedding-v3 | 使用 DashScope 接口 |
-| Ollama | `ollama` | bge-m3 | 本地运行，不需要密钥 |
+| 通义千问 | `qianwen` | text-embedding-v4 | 使用 DashScope 接口 |
+| Ollama | `ollama` | qwen3-embedding:0.6b、bge-m3 | 本地运行，不需要密钥 |
 
 ## RagService 检索增强服务
 
